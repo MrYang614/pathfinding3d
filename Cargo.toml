@@ -16,6 +16,9 @@ default = ["console_error_panic_hook"]
 wasm-bindgen = "0.2.84"
 js-sys = "0.3"
 glam = "0.33"
+num-bigint = "0.4"
+num-rational = "0.4"
+num-traits = "0.2"
 
 # The `console_error_panic_hook` crate provides better debugging of panics by
 # logging them with `console.error`. This is great for development, but requires

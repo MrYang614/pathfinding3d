@@ -111,7 +111,7 @@ for (let i = 0; i < pointCount; i += 1) {
 - `find_path(zoneId, groupId, sx, sy, sz, tx, ty, tz, output)` — 将路径写入 `Float32Array`。
 - `group_count` / `group_node_count` / `group_node_ids` / `group_node_centers` — 区域元数据。
 
-下面的示例将角色移到区域内最近的导航网格表面。
+表面最近点查询是在 npm 版本 `1.1.0` 之后新增的接口。请按安装章节中的步骤从源码构建，再运行下面的示例，将角色移到区域内最近的导航网格表面。
 
 ```js
 const point = pathfinding.get_closest_point_on_navmesh_surface(

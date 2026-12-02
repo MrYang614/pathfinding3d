@@ -4,7 +4,8 @@ use crate::channel::funnel3d_into;
 use crate::impls::{GroupData, PolygonInput, Portal3, Vec3, ZoneInput};
 use crate::kdtree::{KdPoint, KdTree};
 use crate::math::{
-    self, is_point_in_triangle, is_vector_in_polygon, judge_dir, point_to_plane_distance,
+    is_point_in_triangle, is_vector_in_polygon, judge_dir, point_to_plane_distance,
+    SurfaceCandidate,
 };
 use crate::utils;
 use js_sys::{Float32Array, Float64Array, Uint32Array};
@@ -19,21 +20,27 @@ struct Aabb {
 }
 
 impl Aabb {
-    fn from_triangle(vertices: &[Vec3], vertex_indices: [usize; 3]) -> Self {
-        let a = vertices[vertex_indices[0]];
-        let b = vertices[vertex_indices[1]];
-        let c = vertices[vertex_indices[2]];
-        let min = Vec3::new(
-            a.x.min(b.x).min(c.x),
-            a.y.min(b.y).min(c.y),
-            a.z.min(b.z).min(c.z),
-        );
-        let max = Vec3::new(
-            a.x.max(b.x).max(c.x),
-            a.y.max(b.y).max(c.y),
-            a.z.max(b.z).max(c.z),
-        );
-        Self { min, max }
+    const EMPTY: Self = Self {
+        min: Vec3::INFINITY,
+        max: Vec3::NEG_INFINITY,
+    };
+
+    fn from_triangle([a, b, c]: [Vec3; 3]) -> Self {
+        Self {
+            min: a.min(b).min(c),
+            max: a.max(b).max(c),
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.min.x > self.max.x
     }
 
     fn contains_with_margin(&self, p: &Vec3, margin: f64) -> bool {
@@ -85,6 +92,7 @@ struct NodeRef {
 
 struct ZoneData {
     zone: ZoneInput,
+    bounds: Option<Aabb>,
     group_data: Vec<GroupData>,
     group_spatial: Vec<GroupSpatialData>,
     node_tree: KdTree<NodeRef>,
@@ -272,6 +280,8 @@ impl PathfindingWasm {
 
     /// Returns the nearest point on any triangle in the zone, using 3D Euclidean distance.
     /// The input and the returned `[x, y, z]` coordinates use the mesh's world units.
+    /// A query on the surface retains its signed zeros. For a query off the surface,
+    /// an exactly zero projected coordinate is returned as positive zero.
     /// Returns `None` (JavaScript `undefined`) for a missing zone, a zone without
     /// finite triangles, or a query with a non-finite coordinate.
     pub fn get_closest_point_on_navmesh_surface(
@@ -362,6 +372,11 @@ fn build_zone_runtime_data(zone: ZoneInput) -> ZoneData {
         .map(|group_nodes| GroupData::from_nodes(group_nodes))
         .collect();
     let (group_spatial, node_tree) = build_spatial_index(&zone);
+    let bounds = group_spatial
+        .iter()
+        .map(|group| group.bounds)
+        .filter(|bounds| !bounds.is_empty())
+        .reduce(Aabb::union);
     let astar_scratch = group_data
         .iter()
         .map(|group_data| AstarScratch::with_len(group_data.len()))
@@ -372,6 +387,7 @@ fn build_zone_runtime_data(zone: ZoneInput) -> ZoneData {
         .collect();
     ZoneData {
         zone,
+        bounds,
         group_data,
         group_spatial,
         node_tree,
@@ -387,12 +403,16 @@ fn build_spatial_index(zone: &ZoneInput) -> (Vec<GroupSpatialData>, KdTree<NodeR
     for (group_idx, group) in zone.groups.iter().enumerate() {
         let mut node_bounds = Vec::with_capacity(group.len());
         let mut group_points = Vec::with_capacity(group.len());
-        let mut group_min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        let mut group_max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut group_bounds = Aabb::EMPTY;
         for (node_idx, node) in group.iter().enumerate() {
-            let bounds = Aabb::from_triangle(&zone.vertices, node.vertex_indices);
-            group_min = group_min.min(bounds.min);
-            group_max = group_max.max(bounds.max);
+            let vertices = node.vertex_indices.map(|i| zone.vertices[i]);
+            if !vertices.iter().all(|v| v.is_finite()) {
+                // Keep bounds indexed by group-local node index.
+                node_bounds.push(Aabb::EMPTY);
+                continue;
+            }
+            let bounds = Aabb::from_triangle(vertices);
+            group_bounds = group_bounds.union(bounds);
             node_bounds.push(bounds);
             group_points.push(KdPoint {
                 point: node.center,
@@ -407,10 +427,7 @@ fn build_spatial_index(zone: &ZoneInput) -> (Vec<GroupSpatialData>, KdTree<NodeR
             });
         }
         groups.push(GroupSpatialData {
-            bounds: Aabb {
-                min: group_min,
-                max: group_max,
-            },
+            bounds: group_bounds,
             node_bounds,
             node_tree: KdTree::from_points(group_points),
         });
@@ -505,37 +522,81 @@ fn compute_path_points(
     Some(())
 }
 
+// Allow for rounding the coordinate differences, squares, and sums on both
+// sides of an AABB comparison, including when a squared distance underflows.
+fn squared_distance_limit(distance_squared: f64) -> f64 {
+    distance_squared.max(f64::MIN_POSITIVE) * (1.0 + 8.0 * f64::EPSILON)
+}
+
 fn closest_surface_point(zone_data: &ZoneData, position: &Vec3) -> Option<Vec3> {
     if !position.is_finite() {
         return None;
     }
-    let mut nearest = None;
-    let mut best_distance_squared = f64::INFINITY;
-    for (group, spatial) in zone_data.zone.groups.iter().zip(&zone_data.group_spatial) {
-        if spatial.bounds.distance_squared_to_point(position) > best_distance_squared {
+    let zone_bounds = zone_data.bounds?;
+    // Any face containing the nearest point on the zone's box attains the
+    // minimum possible distance to the mesh.
+    let zone_box_point = position.clamp(zone_bounds.min, zone_bounds.max);
+    let mut nearest: Option<SurfaceCandidate> = None;
+    let mut seed = None;
+    let mut pruning_limit = f64::INFINITY;
+    if let Some((node_ref, _)) =
+        zone_data
+            .node_tree
+            .nearest_matching(position, f64::INFINITY, |_, _| true)
+    {
+        let node = &zone_data.zone.groups[node_ref.group_idx][node_ref.node_idx];
+        let vertices = node.vertex_indices.map(|i| zone_data.zone.vertices[i]);
+        let bounds = zone_data.group_spatial[node_ref.group_idx].node_bounds[node_ref.node_idx];
+        let candidate =
+            SurfaceCandidate::new(*position, vertices, position.clamp(bounds.min, bounds.max));
+        if candidate.box_point == Some(zone_box_point) {
+            return candidate.box_point;
+        }
+        // Otherwise visit faces in mesh order to preserve ties.
+        pruning_limit = squared_distance_limit(candidate.upper_squared);
+        seed = Some((node_ref, candidate));
+    }
+    for (group_idx, (group, spatial)) in zone_data
+        .zone
+        .groups
+        .iter()
+        .zip(&zone_data.group_spatial)
+        .enumerate()
+    {
+        if spatial.bounds.distance_squared_to_point(position) > pruning_limit {
             continue;
         }
-        for (node, bounds) in group.iter().zip(&spatial.node_bounds) {
-            if bounds.distance_squared_to_point(position) > best_distance_squared {
+        for (node_idx, (node, bounds)) in group.iter().zip(&spatial.node_bounds).enumerate() {
+            let bounds_distance_squared = bounds.distance_squared_to_point(position);
+            if bounds_distance_squared > pruning_limit || bounds.is_empty() {
                 continue;
             }
-            let [a, b, c] = node.vertex_indices.map(|i| zone_data.zone.vertices[i]);
-            if !(a.is_finite() && b.is_finite() && c.is_finite()) {
-                continue;
-            }
-            let candidate = math::closest_point_on_triangle(position, &a, &b, &c);
-            if candidate == *position {
-                return Some(candidate);
+            let mut candidate = match seed
+                .take_if(|(id, _)| id.group_idx == group_idx && id.node_idx == node_idx)
+            {
+                Some((_, candidate)) => candidate,
+                None => {
+                    let vertices = node.vertex_indices.map(|i| zone_data.zone.vertices[i]);
+                    SurfaceCandidate::new(
+                        *position,
+                        vertices,
+                        position.clamp(bounds.min, bounds.max),
+                    )
+                }
+            };
+            if candidate.box_point == Some(zone_box_point) {
+                return candidate.box_point;
             }
             if nearest
-                .is_none_or(|current| math::is_closer_surface_point(position, candidate, current))
+                .as_mut()
+                .is_none_or(|current| candidate.is_closer_than(*position, current))
             {
-                best_distance_squared = candidate.distance_squared(*position);
+                pruning_limit = pruning_limit.min(squared_distance_limit(candidate.upper_squared));
                 nearest = Some(candidate);
             }
         }
     }
-    nearest
+    nearest.map(|candidate| candidate.into_point(*position))
 }
 
 fn compute_group(zone_data: &ZoneData, position: &Vec3, check_polygon: bool) -> Option<usize> {
