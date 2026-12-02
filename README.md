@@ -111,7 +111,7 @@ for (let i = 0; i < pointCount; i += 1) {
 - `find_path(zoneId, groupId, sx, sy, sz, tx, ty, tz, output)` — write path into a `Float32Array`.
 - `group_count` / `group_node_count` / `group_node_ids` / `group_node_centers` — zone metadata.
 
-To use the surface query, build the library from source as described under Install. The API was added after npm version `1.1.0`. This example moves a character onto the nearest surface in a zone.
+This example moves a character onto the nearest surface in a zone.
 
 ```js
 const point = pathfinding.get_closest_point_on_navmesh_surface(
