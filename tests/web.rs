@@ -64,6 +64,205 @@ fn reachable_route_writes_target_and_preserves_unused_capacity() {
         output.to_vec(),
         [0.875, 2.0, 0.75, SENTINEL, SENTINEL, SENTINEL]
     );
+    assert_eq!(find_route(&short), 1);
+    assert_eq!(short.to_vec(), [SENTINEL; 2]);
+    let repeated = Float32Array::from([SENTINEL; 6].as_slice());
+    assert_eq!(find_route(&repeated), 1);
+    assert_eq!(repeated.to_vec(), output.to_vec());
+}
+
+#[wasm_bindgen_test]
+fn replacing_zone_discards_cached_paths() {
+    let mut pathfinding = mesh_with_island();
+    let find_route = |pathfinding: &PathfindingWasm, output: &Float32Array| {
+        pathfinding.find_path(
+            ZONE.to_owned(),
+            0,
+            0.25,
+            2.0,
+            0.25,
+            0.875,
+            2.0,
+            0.75,
+            output,
+        )
+    };
+
+    let output = Float32Array::from([SENTINEL; 6].as_slice());
+    assert_eq!(find_route(&pathfinding, &output), 1);
+    assert_eq!(
+        output.to_vec(),
+        [0.875, 2.0, 0.75, SENTINEL, SENTINEL, SENTINEL]
+    );
+
+    // Group zero still exists, but the triangle containing the target is gone.
+    pathfinding
+        .create_zone(
+            ZONE.to_owned(),
+            vec![0.0, 2.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0, 1.0],
+            vec![0, 1, 2],
+            0.0001,
+        )
+        .expect("the replacement triangle should build");
+
+    let output = Float32Array::from([SENTINEL; 6].as_slice());
+    assert_eq!(find_route(&pathfinding, &output), 0);
+    assert_eq!(output.to_vec(), [SENTINEL; 6]);
+}
+
+fn mesh_with_square_hole() -> PathfindingWasm {
+    let vertices = [
+        [-4.0, 2.0, -4.0],
+        [4.0, 2.0, -4.0],
+        [4.0, 2.0, 4.0],
+        [-4.0, 2.0, 4.0],
+        [-1.0, 2.0, -1.0],
+        [1.0, 2.0, -1.0],
+        [1.0, 2.0, 1.0],
+        [-1.0, 2.0, 1.0],
+    ];
+    let sides = [
+        [0, 1, 4, 1, 5, 4],
+        [1, 2, 5, 2, 6, 5],
+        [2, 3, 6, 3, 7, 6],
+        [3, 0, 4, 3, 4, 7],
+    ];
+    let mut pathfinding = PathfindingWasm::new();
+    pathfinding
+        .create_zone(ZONE.to_owned(), vertices.concat(), sides.concat(), 0.0001)
+        .expect("the ring mesh should build");
+    pathfinding
+}
+
+#[wasm_bindgen_test]
+fn route_endpoint_inside_a_hole_leaves_the_output_untouched() {
+    let pathfinding = mesh_with_square_hole();
+    let on_ring = [-3.5, 2.0, 2.0];
+    let in_hole = [0.0, 2.0, 0.0];
+    let output = Float32Array::from([SENTINEL; 6].as_slice());
+    for ([sx, sy, sz], [tx, ty, tz]) in [(on_ring, in_hole), (in_hole, on_ring)] {
+        let count = pathfinding.find_path(ZONE.to_owned(), 0, sx, sy, sz, tx, ty, tz, &output);
+        assert_eq!(count, 0);
+        assert_eq!(output.to_vec(), [SENTINEL; 6]);
+    }
+}
+
+#[wasm_bindgen_test]
+fn portal_costs_keep_the_route_on_the_near_side_of_a_hole() {
+    // The ring's diagonals make the centroid route favor z = -1,
+    // even though both endpoints have z = 2.
+    let pathfinding = mesh_with_square_hole();
+    let group = pathfinding
+        .get_group(ZONE.to_owned(), -3.5, 2.0, 2.0, true)
+        .expect("start lies on the ring");
+
+    let output = Float32Array::from([SENTINEL; 9].as_slice());
+    let count = pathfinding.find_path(
+        ZONE.to_owned(),
+        group as usize,
+        -3.5,
+        2.0,
+        2.0,
+        3.5,
+        2.0,
+        2.0,
+        &output,
+    );
+    assert_eq!(count, 1, "the route across the near side is straight");
+    assert_eq!(
+        output.to_vec(),
+        [3.5, 2.0, 2.0, SENTINEL, SENTINEL, SENTINEL, SENTINEL, SENTINEL, SENTINEL]
+    );
+}
+
+#[wasm_bindgen_test]
+fn target_cost_uses_the_candidate_entry_portal() {
+    let pathfinding = mesh_with_square_hole();
+    let group = pathfinding
+        .get_group(ZONE.to_owned(), 1.5, 2.0, 1.25, true)
+        .expect("start lies on the ring");
+
+    let output = Float32Array::from([SENTINEL; 9].as_slice());
+    let count = pathfinding.find_path(
+        ZONE.to_owned(),
+        group as usize,
+        1.5,
+        2.0,
+        1.25,
+        -1.5,
+        2.0,
+        -0.5,
+        &output,
+    );
+    assert_eq!(count, 2);
+    assert_eq!(
+        output.to_vec(),
+        [[-1.0, 2.0, 1.0], [-1.5, 2.0, -0.5], [SENTINEL; 3]].concat()
+    );
+}
+
+#[wasm_bindgen_test]
+fn route_cost_distinguishes_entries_where_corridors_rejoin() {
+    // Both sides of the rectangular hole reach the same triangle before
+    // entering the target triangle, which is attached to the east edge.
+    let vertices = [
+        [-5.0, 2.0, -8.5],
+        [5.0, 2.0, -8.5],
+        [5.0, 2.0, 8.5],
+        [-5.0, 2.0, 8.5],
+        [-1.0, 2.0, -5.5],
+        [2.5, 2.0, -5.5],
+        [2.5, 2.0, 8.0],
+        [-1.0, 2.0, 8.0],
+        [9.0, 2.0, 0.0],
+    ];
+    let triangles = [
+        [0, 1, 4],
+        [1, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 6],
+        [3, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+        [1, 8, 2],
+    ];
+    let mut pathfinding = PathfindingWasm::new();
+    pathfinding
+        .create_zone(
+            ZONE.to_owned(),
+            vertices.concat(),
+            triangles.concat(),
+            0.0001,
+        )
+        .expect("the ring with an attached target triangle should build");
+    let group = pathfinding
+        .get_group(ZONE.to_owned(), -4.0, 2.0, 0.0, true)
+        .expect("start lies on the ring");
+
+    let output = Float32Array::from([SENTINEL; 12].as_slice());
+    let count = pathfinding.find_path(
+        ZONE.to_owned(),
+        group as usize,
+        -4.0,
+        2.0,
+        0.0,
+        6.0,
+        2.0,
+        -3.5,
+        &output,
+    );
+    assert_eq!(count, 3);
+    assert_eq!(
+        output.to_vec(),
+        [
+            [-1.0, 2.0, -5.5],
+            [2.5, 2.0, -5.5],
+            [6.0, 2.0, -3.5],
+            [SENTINEL; 3],
+        ]
+        .concat()
+    );
 }
 
 #[wasm_bindgen_test]

@@ -1,75 +1,36 @@
-use crate::astar::{astar_search, AstarScratch};
+use crate::astar::{self, AstarScratch};
 use crate::builder::create_zone as build_zone_data;
 use crate::channel::funnel3d_into;
 use crate::impls::{GroupData, PolygonInput, Portal3, Vec3, ZoneInput};
-use crate::kdtree::{KdPoint, KdTree};
+use crate::kdtree::{Aabb, KdPoint, KdTree};
 use crate::math::{
     self, is_point_in_triangle, is_vector_in_polygon, judge_dir, point_to_plane_distance,
 };
 use crate::utils;
 use js_sys::{Float32Array, Float64Array, Uint32Array};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
-#[derive(Clone, Copy)]
-struct Aabb {
-    min: Vec3,
-    max: Vec3,
+const MAX_CACHED_PATHS: usize = 2_048;
+const MAX_CACHED_WAYPOINTS: usize = 64;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(extends = Float32Array, typescript_type = "Float32Array")]
+    type PathOutput;
+
+    // Write a prefix directly without creating a subarray of the caller's buffer.
+    #[wasm_bindgen(method, final, js_class = Float32Array, js_name = set)]
+    fn set_waypoints(this: &PathOutput, points: &[f32]);
+
+    #[wasm_bindgen(method, final, js_class = Float32Array, js_name = set)]
+    fn set_cached_waypoints(this: &PathOutput, points: &Float32Array);
 }
 
-impl Aabb {
-    fn from_triangle(vertices: &[Vec3], vertex_indices: [usize; 3]) -> Self {
-        let a = vertices[vertex_indices[0]];
-        let b = vertices[vertex_indices[1]];
-        let c = vertices[vertex_indices[2]];
-        let min = Vec3::new(
-            a.x.min(b.x).min(c.x),
-            a.y.min(b.y).min(c.y),
-            a.z.min(b.z).min(c.z),
-        );
-        let max = Vec3::new(
-            a.x.max(b.x).max(c.x),
-            a.y.max(b.y).max(c.y),
-            a.z.max(b.z).max(c.z),
-        );
-        Self { min, max }
-    }
-
-    fn contains_with_margin(&self, p: &Vec3, margin: f64) -> bool {
-        p.x >= self.min.x - margin
-            && p.x <= self.max.x + margin
-            && p.y >= self.min.y - margin
-            && p.y <= self.max.y + margin
-            && p.z >= self.min.z - margin
-            && p.z <= self.max.z + margin
-    }
-
-    fn distance_squared_to_point(&self, p: &Vec3) -> f64 {
-        let dx = if p.x < self.min.x {
-            self.min.x - p.x
-        } else if p.x > self.max.x {
-            p.x - self.max.x
-        } else {
-            0.0
-        };
-        let dy = if p.y < self.min.y {
-            self.min.y - p.y
-        } else if p.y > self.max.y {
-            p.y - self.max.y
-        } else {
-            0.0
-        };
-        let dz = if p.z < self.min.z {
-            self.min.z - p.z
-        } else if p.z > self.max.z {
-            p.z - self.max.z
-        } else {
-            0.0
-        };
-        dx * dx + dy * dy + dz * dz
-    }
-}
+const POLYGON_BOUNDS_MARGIN: f64 = 0.5;
 
 struct GroupSpatialData {
     bounds: Aabb,
@@ -90,6 +51,83 @@ struct ZoneData {
     node_tree: KdTree<NodeRef>,
     astar_scratch: RefCell<Vec<AstarScratch>>,
     path_scratch: RefCell<Vec<PathScratch>>,
+    path_cache: RefCell<PathCache>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct PathKey {
+    group_id: usize,
+    start: [u64; 3],
+    target: [u64; 3],
+}
+
+impl Hash for PathKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let mut hash = self.group_id as u64;
+        for bits in self.start.into_iter().chain(self.target) {
+            hash = (hash.rotate_left(5) ^ bits).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        state.write_u64(hash);
+    }
+}
+
+#[derive(Default)]
+struct PathCache {
+    paths: HashMap<PathKey, CachedPath>,
+    order: VecDeque<PathKey>,
+}
+
+struct CachedPath {
+    len: usize,
+    points: CachedPoints,
+}
+
+enum CachedPoints {
+    Packed(Vec<f32>),
+    Typed(Float32Array),
+}
+
+impl CachedPath {
+    fn write_to(&mut self, output: &PathOutput) -> i32 {
+        if self.len != 0 && output.length() as usize >= self.len {
+            match &self.points {
+                CachedPoints::Packed(packed) => {
+                    // Keep the JS array after the first hit to avoid rebuilding a WASM view.
+                    let points = Float32Array::from(packed.as_slice());
+                    output.set_cached_waypoints(&points);
+                    self.points = CachedPoints::Typed(points);
+                }
+                CachedPoints::Typed(points) => output.set_cached_waypoints(points),
+            }
+        }
+        (self.len / 3) as i32
+    }
+}
+
+impl PathCache {
+    fn insert(&mut self, key: PathKey, points: &[f32]) {
+        let evicted = if self.paths.len() == MAX_CACHED_PATHS {
+            self.order
+                .pop_front()
+                .and_then(|key| self.paths.remove(&key))
+        } else {
+            None
+        };
+        let mut packed = match evicted.map(|path| path.points) {
+            Some(CachedPoints::Packed(previous)) => previous,
+            _ => Vec::new(),
+        };
+        packed.clear();
+        packed.extend_from_slice(points);
+        self.paths.insert(
+            key,
+            CachedPath {
+                len: packed.len(),
+                points: CachedPoints::Packed(packed),
+            },
+        );
+        self.order.push_back(key);
+    }
 }
 
 struct PathScratch {
@@ -286,6 +324,11 @@ impl PathfindingWasm {
         Some(Float64Array::from(nearest.to_array().as_slice()))
     }
 
+    /// Finds a path within a group using shared-edge midpoints to estimate traversal cost.
+    /// Writes packed `x, y, z` waypoints after the start and returns their count.
+    /// If the buffer is too short, returns the required waypoint count without writing.
+    /// Returns zero for a missing path or `i32::MIN` for a count above `i32::MAX`,
+    /// leaving the buffer untouched in either case.
     #[allow(clippy::too_many_arguments)]
     pub fn find_path(
         &self,
@@ -305,6 +348,16 @@ impl PathfindingWasm {
         let Some(zone_data) = self.zone_from_name(&zone_id) else {
             return 0;
         };
+        let key = PathKey {
+            group_id,
+            start: start_pos.to_array().map(f64::to_bits),
+            target: target_pos.to_array().map(f64::to_bits),
+        };
+        let mut cache = zone_data.path_cache.borrow_mut();
+        let output = output.unchecked_ref::<PathOutput>();
+        if let Some(path) = cache.paths.get_mut(&key) {
+            return path.write_to(output);
+        }
         let Some(group_nodes) = zone_data.zone.groups.get(group_id) else {
             return 0;
         };
@@ -337,10 +390,41 @@ impl PathfindingWasm {
         )
         .is_none()
         {
+            cache.insert(key, &[]);
             return 0;
         }
 
-        write_path_to_output(&path_scratch.points, output, &mut path_scratch.flat_points)
+        let PathScratch {
+            points,
+            flat_points,
+            ..
+        } = path_scratch;
+        let waypoint_count = points.len().saturating_sub(1);
+        let Ok(count) = i32::try_from(waypoint_count) else {
+            return i32::MIN;
+        };
+        let Some(packed_len) = waypoint_count.checked_mul(3) else {
+            return count;
+        };
+        let writable = packed_len != 0 && output.length() as usize >= packed_len;
+        let cacheable = waypoint_count <= MAX_CACHED_WAYPOINTS;
+        if writable || cacheable {
+            flat_points.clear();
+            flat_points.reserve(packed_len);
+            flat_points.extend(
+                points
+                    .iter()
+                    .skip(1)
+                    .flat_map(|p| [p.x as f32, p.y as f32, p.z as f32]),
+            );
+            if cacheable {
+                cache.insert(key, flat_points);
+            }
+            if writable {
+                output.set_waypoints(flat_points);
+            }
+        }
+        count
     }
 }
 
@@ -359,13 +443,10 @@ fn build_zone_runtime_data(zone: ZoneInput) -> ZoneData {
     let group_data: Vec<GroupData> = zone
         .groups
         .iter()
-        .map(|group_nodes| GroupData::from_nodes(group_nodes))
+        .map(|group_nodes| GroupData::from_nodes(group_nodes, &zone.vertices))
         .collect();
     let (group_spatial, node_tree) = build_spatial_index(&zone);
-    let astar_scratch = group_data
-        .iter()
-        .map(|group_data| AstarScratch::with_len(group_data.len()))
-        .collect();
+    let astar_scratch = group_data.iter().map(AstarScratch::for_group).collect();
     let path_scratch = group_data
         .iter()
         .map(|group_data| PathScratch::with_capacity(group_data.len()))
@@ -377,6 +458,7 @@ fn build_zone_runtime_data(zone: ZoneInput) -> ZoneData {
         node_tree,
         astar_scratch: RefCell::new(astar_scratch),
         path_scratch: RefCell::new(path_scratch),
+        path_cache: RefCell::new(PathCache::default()),
     }
 }
 
@@ -406,43 +488,20 @@ fn build_spatial_index(zone: &ZoneInput) -> (Vec<GroupSpatialData>, KdTree<NodeR
                 },
             });
         }
+        let node_tree = KdTree::from_points(group_points, |idx| node_bounds[idx]);
         groups.push(GroupSpatialData {
             bounds: Aabb {
                 min: group_min,
                 max: group_max,
             },
             node_bounds,
-            node_tree: KdTree::from_points(group_points),
+            node_tree,
         });
     }
-    (groups, KdTree::from_points(all_points))
-}
-
-fn write_path_to_output(path: &[Vec3], output: &Float32Array, flat_points: &mut Vec<f32>) -> i32 {
-    let path_len = path.len().saturating_sub(1);
-    if path_len > i32::MAX as usize {
-        return i32::MIN;
-    }
-    let required_output_len = path_len.saturating_mul(3);
-    if output.length() < required_output_len as u32 {
-        return path_len as i32;
-    }
-
-    flat_points.clear();
-    flat_points.reserve(required_output_len);
-    for p in path.iter().skip(1) {
-        flat_points.push(p.x as f32);
-        flat_points.push(p.y as f32);
-        flat_points.push(p.z as f32);
-    }
-
-    if required_output_len > 0 {
-        output
-            .subarray(0, required_output_len as u32)
-            .copy_from(flat_points.as_slice());
-    }
-
-    path_len as i32
+    let node_tree = KdTree::from_points(all_points, |node_ref| {
+        groups[node_ref.group_idx].node_bounds[node_ref.node_idx]
+    });
+    (groups, node_tree)
 }
 
 fn compute_path_points(
@@ -458,35 +517,27 @@ fn compute_path_points(
         vertices,
         group_spatial,
     } = context;
-    let closest_idx = get_closest_node_index(group_nodes, vertices, group_spatial, start, true)?;
-    let farthest_idx = get_closest_node_index(group_nodes, vertices, group_spatial, target, true)?;
-    let path_indices = astar_search(group_nodes, group_data, closest_idx, farthest_idx, scratch);
+    let start_idx = get_closest_node_index(group_nodes, vertices, group_spatial, start, true)?;
+    let target_idx = get_closest_node_index(group_nodes, vertices, group_spatial, target, true)?;
+    let path_portals =
+        astar::astar_search(group_data, start_idx, *start, target_idx, *target, scratch)?;
 
     let channel_portals = &mut path_scratch.channel_portals;
     channel_portals.clear();
-    channel_portals.reserve(path_indices.len().saturating_add(1));
-    if !path_indices.is_empty() {
-        if let Some(portal1) = group_data.portal_between_indices(closest_idx, path_indices[0]) {
-            let left = vertices[portal1[0]];
-            let right = vertices[portal1[1]];
+    channel_portals.reserve(path_portals.len().saturating_add(1));
+    for (portal_idx, &[left_idx, right_idx]) in path_portals.iter().enumerate() {
+        let left = vertices[left_idx];
+        let right = vertices[right_idx];
+        if portal_idx == 0 {
             let v1 = (*start - left).normalize_or_zero();
             let v2 = (right - *start).normalize_or_zero();
-            if v1.dot(v2) != 1.0 {
-                channel_portals.push(Portal3 { left, right });
+            if v1.dot(v2) == 1.0 {
+                continue;
             }
         }
+        channel_portals.push(Portal3 { left, right });
     }
 
-    for pair in path_indices.windows(2) {
-        if let [current_idx, next_idx] = pair {
-            if let Some(portal) = group_data.portal_between_indices(*current_idx, *next_idx) {
-                channel_portals.push(Portal3 {
-                    left: vertices[portal[0]],
-                    right: vertices[portal[1]],
-                });
-            }
-        }
-    }
     channel_portals.push(Portal3 {
         left: *target,
         right: *target,
@@ -542,9 +593,10 @@ fn compute_group(zone_data: &ZoneData, position: &Vec3, check_polygon: bool) -> 
     const MAX_GROUP_DISTANCE_SQUARED: f64 = 50.0 * 50.0;
 
     if check_polygon {
-        if let Some((node_ref, _)) = zone_data.node_tree.nearest_matching(
+        if let Some((node_ref, _)) = zone_data.node_tree.nearest_matching_within_bounds(
             position,
             MAX_GROUP_DISTANCE_SQUARED,
+            POLYGON_BOUNDS_MARGIN,
             |node_ref, _| {
                 let Some(group) = zone_data.zone.groups.get(node_ref.group_idx) else {
                     return false;
@@ -559,7 +611,7 @@ fn compute_group(zone_data: &ZoneData, position: &Vec3, check_polygon: bool) -> 
                 else {
                     return false;
                 };
-                if !bounds.contains_with_margin(position, 0.5) {
+                if !bounds.contains_with_margin(position, POLYGON_BOUNDS_MARGIN) {
                     return false;
                 }
                 let [ia, ib, ic] = node.vertex_indices;
@@ -598,23 +650,34 @@ fn get_closest_node_index(
     position: &Vec3,
     check_polygon: bool,
 ) -> Option<usize> {
-    spatial
-        .node_tree
-        .nearest_matching(position, f64::INFINITY, |idx, distance| {
-            let Some(node) = nodes.get(idx) else {
-                return false;
-            };
-            let Some(bounds) = spatial.node_bounds.get(idx) else {
-                return false;
-            };
-            if bounds.distance_squared_to_point(position) > distance {
-                return false;
-            }
-            !check_polygon
-                || (bounds.contains_with_margin(position, 0.5)
-                    && is_vector_in_polygon(position, node, vertices))
-        })
-        .map(|(idx, _)| idx)
+    let matches = |idx: usize, distance: f64| {
+        let Some(node) = nodes.get(idx) else {
+            return false;
+        };
+        let Some(bounds) = spatial.node_bounds.get(idx) else {
+            return false;
+        };
+        if check_polygon && !bounds.contains_with_margin(position, POLYGON_BOUNDS_MARGIN) {
+            return false;
+        }
+        if bounds.distance_squared_to_point(position) > distance {
+            return false;
+        }
+        !check_polygon || is_vector_in_polygon(position, node, vertices)
+    };
+    let nearest = if check_polygon {
+        spatial.node_tree.nearest_matching_within_bounds(
+            position,
+            f64::INFINITY,
+            POLYGON_BOUNDS_MARGIN,
+            matches,
+        )
+    } else {
+        spatial
+            .node_tree
+            .nearest_matching(position, f64::INFINITY, matches)
+    };
+    nearest.map(|(idx, _)| idx)
 }
 
 #[cfg(test)]
@@ -641,7 +704,7 @@ mod tests {
 
         assert_eq!(compute_group(&zone_data, &start, true), Some(0));
 
-        let mut scratch = AstarScratch::with_len(zone_data.group_data[0].len());
+        let mut scratch = AstarScratch::for_group(&zone_data.group_data[0]);
         let mut path_scratch = PathScratch::with_capacity(zone_data.group_data[0].len());
         compute_path_points(
             PathContext {

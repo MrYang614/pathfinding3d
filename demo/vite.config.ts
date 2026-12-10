@@ -14,7 +14,7 @@ export default defineConfig({
 		},
 	},
 	optimizeDeps: {
-		exclude: ['three_pathfinding_3d_wasm'],
+		exclude: ['pathfinding3d', 'three_pathfinding_3d_wasm'],
 	},
 	plugins: [wasm(), topLevelAwait()],
 });

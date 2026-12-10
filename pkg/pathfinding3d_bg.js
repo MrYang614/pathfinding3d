@@ -45,6 +45,11 @@ export class PathfindingWasm {
         return ret[0] >>> 0;
     }
     /**
+     * Finds a path within a group using shared-edge midpoints to estimate traversal cost.
+     * Writes packed `x, y, z` waypoints after the start and returns their count.
+     * If the buffer is too short, returns the required waypoint count without writing.
+     * Returns zero for a missing path or `i32::MIN` for a count above `i32::MAX`,
+     * leaving the buffer untouched in either case.
      * @param {string} zone_id
      * @param {number} group_id
      * @param {number} start_x
@@ -75,6 +80,23 @@ export class PathfindingWasm {
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.pathfindingwasm_get_closest_node_id(this.__wbg_ptr, ptr0, len0, x, y, z, check_polygon);
         return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+    }
+    /**
+     * Returns the nearest point on any triangle in the zone, using 3D Euclidean distance.
+     * The input and the returned `[x, y, z]` coordinates use the mesh's world units.
+     * Returns `None` (JavaScript `undefined`) for a missing zone, a zone without
+     * finite triangles, or a query with a non-finite coordinate.
+     * @param {string} zone_id
+     * @param {number} x
+     * @param {number} y
+     * @param {number} z
+     * @returns {Float64Array | undefined}
+     */
+    get_closest_point_on_navmesh_surface(zone_id, x, y, z) {
+        const ptr0 = passStringToWasm0(zone_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.pathfindingwasm_get_closest_point_on_navmesh_surface(this.__wbg_ptr, ptr0, len0, x, y, z);
+        return ret;
     }
     /**
      * @param {string} zone_id
@@ -195,6 +217,10 @@ export function __wbg_new_227d7c05414eb861() {
     const ret = new Error();
     return ret;
 }
+export function __wbg_new_from_slice_0f99167330d1143b(arg0, arg1) {
+    const ret = new Float32Array(getArrayF32FromWasm0(arg0, arg1));
+    return ret;
+}
 export function __wbg_new_from_slice_3ca7c4e9a43341b6(arg0, arg1) {
     const ret = new Float64Array(getArrayF64FromWasm0(arg0, arg1));
     return ret;
@@ -203,8 +229,11 @@ export function __wbg_new_from_slice_823acd363b3844cf(arg0, arg1) {
     const ret = new Uint32Array(getArrayU32FromWasm0(arg0, arg1));
     return ret;
 }
-export function __wbg_set_15b3678c712ded6b(arg0, arg1, arg2) {
-    arg0.set(getArrayF32FromWasm0(arg1, arg2));
+export function __wbg_set_0b9194586e519370(arg0, arg1, arg2) {
+    Float32Array.prototype.set.call(arg0, getArrayF32FromWasm0(arg1, arg2));
+}
+export function __wbg_set_b8786f982c1824df(arg0, arg1) {
+    Float32Array.prototype.set.call(arg0, arg1);
 }
 export function __wbg_stack_3b0d974bbf31e44f(arg0, arg1) {
     const ret = arg1.stack;
@@ -212,10 +241,6 @@ export function __wbg_stack_3b0d974bbf31e44f(arg0, arg1) {
     const len1 = WASM_VECTOR_LEN;
     getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
     getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-}
-export function __wbg_subarray_2a79e7a5db50bc18(arg0, arg1, arg2) {
-    const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
-    return ret;
 }
 export function __wbindgen_cast_0000000000000001(arg0, arg1) {
     // Cast intrinsic for `Ref(String) -> Externref`.

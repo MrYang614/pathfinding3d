@@ -27,13 +27,29 @@ pub(crate) fn create_zone(
 }
 
 fn build_zone_impl(positions: &[f32], indices: &[u32], tolerance: f64) -> ZoneInput {
-    let mut hash_to_index: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(indices.len());
-    let mut new_positions: Vec<Vec3> = Vec::with_capacity(indices.len());
+    let vertex_count = positions.len() / 3;
+    let referenced_capacity = vertex_count.min(indices.len());
+    let mut hash_to_index = HashMap::with_capacity(referenced_capacity);
+    let mut new_positions = Vec::with_capacity(referenced_capacity);
     let mut remapped_indices: Vec<usize> = Vec::with_capacity(indices.len());
+    // Reuse the weld result for repeated indices without allocating a lookup
+    // proportional to a mostly unused positions buffer.
+    let mut welded_indices = if vertex_count <= indices.len() {
+        vec![usize::MAX; vertex_count]
+    } else {
+        Vec::new()
+    };
     let shift_multiplier = 1.0 / tolerance;
 
     for idx in indices {
         let i = *idx as usize;
+        let slot = welded_indices.get_mut(i);
+        if let Some(&mut mapped) = slot {
+            if mapped != usize::MAX {
+                remapped_indices.push(mapped);
+                continue;
+            }
+        }
         let x = positions[i * 3] as f64;
         let y = positions[i * 3 + 1] as f64;
         let z = positions[i * 3 + 2] as f64;
@@ -42,14 +58,15 @@ fn build_zone_impl(positions: &[f32], indices: &[u32], tolerance: f64) -> ZoneIn
             (y * shift_multiplier).trunc() as i64,
             (z * shift_multiplier).trunc() as i64,
         );
-        if let Some(mapped) = hash_to_index.get(&key).copied() {
-            remapped_indices.push(mapped);
-        } else {
+        let mapped = *hash_to_index.entry(key).or_insert_with(|| {
             let mapped = new_positions.len();
             new_positions.push(Vec3::new(x, y, z));
-            hash_to_index.insert(key, mapped);
-            remapped_indices.push(mapped);
+            mapped
+        });
+        if let Some(slot) = slot {
+            *slot = mapped;
         }
+        remapped_indices.push(mapped);
     }
 
     let triangle_count = remapped_indices.len() / 3;
