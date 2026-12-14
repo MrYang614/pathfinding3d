@@ -270,7 +270,7 @@
     import * as THREE from 'three';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { Pathfinding } from 'three-pathfinding-3d';
-    import { PathfindingWasm } from 'pathfinding3d';
+    import { PathfindingWasm } from '../pkg/pathfinding3d.js';
 
     const ZONE = 'benchmark';
     const TOLERANCE = 0.001;
@@ -488,6 +488,7 @@
       for (let i = 0; i < tryLimit && pairs.length < pathIters; i++) {
         const a = samples[i];
         const b = samples[(i * 7 + 13) % samples.length];
+        if (a.equals(b)) continue;
         const ga = wasm.get_group(ZONE, a.x, a.y, a.z, true);
         const gb = wasm.get_group(ZONE, b.x, b.y, b.z, true);
         if (ga !== undefined && ga === gb) {
@@ -497,9 +498,7 @@
       if (pairs.length === 0) {
         throw new Error('No valid same-group sample pairs for findPath');
       }
-      while (pairs.length < pathIters) {
-        pairs.push(pairs[pairs.length % pairs.length]);
-      }
+      log(`findPath sample pairs: ${pairs.length}. Repeated queries may hit the path cache.`);
 
       let pathHitsWasm = 0;
       let pathHitsJs = 0;

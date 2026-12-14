@@ -148,7 +148,7 @@ fn route_endpoint_inside_a_hole_leaves_the_output_untouched() {
 }
 
 #[wasm_bindgen_test]
-fn portal_costs_keep_the_route_on_the_near_side_of_a_hole() {
+fn direct_route_stays_on_the_near_side_of_a_hole() {
     // The ring's diagonals make the centroid route favor z = -1,
     // even though both endpoints have z = 2.
     let pathfinding = mesh_with_square_hole();
@@ -172,6 +172,433 @@ fn portal_costs_keep_the_route_on_the_near_side_of_a_hole() {
     assert_eq!(
         output.to_vec(),
         [3.5, 2.0, 2.0, SENTINEL, SENTINEL, SENTINEL, SENTINEL, SENTINEL, SENTINEL]
+    );
+}
+
+#[wasm_bindgen_test]
+fn interval_search_takes_the_shorter_route_even_when_midpoints_favour_the_other_side() {
+    let mesh = mesh_with_square_hole();
+    // The midpoint search went via both corners at z = 1. Only (1, -1)
+    // blocks the straight line on the shorter side of the square.
+    let a = [-3.5, 2.0, -1.5];
+    let b = [1.5, 2.0, 0.0];
+    for ([sx, sy, sz], [tx, ty, tz]) in [(a, b), (b, a)] {
+        let find = |output: &Float32Array| {
+            mesh.find_path(ZONE.to_owned(), 0, sx, sy, sz, tx, ty, tz, output)
+        };
+        let short = Float32Array::from([SENTINEL; 5].as_slice());
+        assert_eq!(find(&short), 2);
+        assert_eq!(short.to_vec(), [SENTINEL; 5]);
+        let output = Float32Array::from([SENTINEL; 9].as_slice());
+        assert_eq!(find(&output), 2);
+        assert_eq!(
+            output.to_vec(),
+            [1.0, 2.0, -1.0, tx as f32, ty as f32, tz as f32, SENTINEL, SENTINEL, SENTINEL]
+        );
+    }
+}
+
+#[wasm_bindgen_test]
+fn collinear_face_does_not_trap_a_route_around_a_vertex() {
+    // Face [3, 0, 1] lies on z = 0. The start is both vertex 3 and a point
+    // on edge [0, 1], so the same interval can come back around vertex 3.
+    let vertices = [
+        [-8.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 0.0, -2.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 4.0],
+        [8.0, 0.0, -2.0],
+    ];
+    for face in [[3, 0, 1], [3, 1, 0]] {
+        let mut mesh = PathfindingWasm::new();
+        let triangles = [[1, 0, 2], face, [3, 1, 4], [3, 4, 0], [4, 1, 5]];
+        mesh.create_zone(
+            ZONE.to_owned(),
+            vertices.concat(),
+            triangles.concat(),
+            0.001,
+        )
+        .expect("the collinear face connects both sides of the mesh");
+
+        for (a, b) in [
+            ([0.0, 0.0, 0.0], [6.0, 0.0, -1.0]),
+            ([1.0, 0.0, -1.0], [6.0, 0.0, -0.5]),
+        ] {
+            for ([sx, sy, sz], [tx, ty, tz]) in [(a, b), (b, a)] {
+                let output = Float32Array::from([SENTINEL; 9].as_slice());
+                let count = mesh.find_path(ZONE.to_owned(), 0, sx, sy, sz, tx, ty, tz, &output);
+                assert_eq!(count, 2, "face {face:?}, from ({sx}, {sz}) to ({tx}, {tz})");
+                assert_eq!(
+                    output.to_vec(),
+                    [
+                        [4.0, 0.0, 0.0],
+                        [tx as f32, ty as f32, tz as f32],
+                        [SENTINEL; 3]
+                    ]
+                    .concat()
+                );
+            }
+        }
+    }
+}
+
+fn assert_direct_route_both_ways(mesh: &PathfindingWasm, a: [f64; 3], b: [f64; 3]) {
+    for ([sx, sy, sz], [tx, ty, tz]) in [(a, b), (b, a)] {
+        let output = Float32Array::from([SENTINEL; 6].as_slice());
+        let count = mesh.find_path(ZONE.to_owned(), 0, sx, sy, sz, tx, ty, tz, &output);
+        assert_eq!(count, 1, "from ({sx}, {sz}) to ({tx}, {tz})");
+        assert_eq!(
+            output.to_vec(),
+            [tx as f32, ty as f32, tz as f32, SENTINEL, SENTINEL, SENTINEL]
+        );
+    }
+}
+
+#[wasm_bindgen_test]
+fn welding_a_thin_triangle_preserves_the_route_and_local_node_ids() {
+    // The three triangles tile a unit square. Welding vertex 4 to vertex 2
+    // collapses the thin triangle onto the diagonal between its neighbours.
+    let vertices = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [0.0001, 0.0, 1.0],
+    ];
+    let a = [0.125, 0.0, 0.125];
+    let b = [0.875, 0.0, 0.875];
+    for (triangles, start_id, target_id) in [
+        ([[1, 2, 4], [0, 1, 2], [1, 3, 4]], 1, 2),
+        ([[0, 1, 2], [1, 4, 2], [1, 3, 4]], 0, 2),
+        ([[0, 1, 2], [1, 3, 4], [1, 4, 2]], 0, 1),
+    ] {
+        for tolerance in [0.001, 0.00001] {
+            let mut mesh = PathfindingWasm::new();
+            mesh.create_zone(
+                ZONE.to_owned(),
+                vertices.concat(),
+                triangles.concat(),
+                tolerance,
+            )
+            .expect("the triangulated square builds at either tolerance");
+            assert_eq!(mesh.group_count(ZONE.to_owned()), Some(1));
+            assert_eq!(mesh.group_node_count(ZONE.to_owned(), 0), Some(3));
+            for ([x, y, z], id) in [(a, start_id), (b, target_id)] {
+                assert_eq!(mesh.get_group(ZONE.to_owned(), x, y, z, true), Some(0));
+                assert_eq!(
+                    mesh.get_closest_node_id(ZONE.to_owned(), x, y, z, true),
+                    Some(id)
+                );
+            }
+            assert_direct_route_both_ways(&mesh, a, b);
+            // On the diagonal the nearest centroid can be the collapsed
+            // face's. Queries must still enter and leave either side.
+            let on_diagonal = [0.375, 0.0, 0.625];
+            assert_direct_route_both_ways(&mesh, a, on_diagonal);
+            assert_direct_route_both_ways(&mesh, b, on_diagonal);
+        }
+    }
+}
+
+#[wasm_bindgen_test]
+fn collinear_bridge_keeps_the_height_change_at_a_ramp() {
+    let mut mesh = PathfindingWasm::new();
+    let vertices = [
+        [-2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, -2.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 2.0, 2.0],
+    ];
+    mesh.create_zone(
+        ZONE.to_owned(),
+        vertices.concat(),
+        vec![1, 0, 2, 3, 1, 0, 3, 1, 4],
+        0.001,
+    )
+    .expect("the collinear face joins the floor to the ramp");
+    let a = [1.0, 0.0, -1.0];
+    let b = [1.0, 0.5, 0.5];
+    for ([sx, sy, sz], [tx, ty, tz]) in [(a, b), (b, a)] {
+        let output = Float32Array::from([SENTINEL; 9].as_slice());
+        let count = mesh.find_path(ZONE.to_owned(), 0, sx, sy, sz, tx, ty, tz, &output);
+        assert_eq!(count, 2);
+        assert_eq!(
+            output.to_vec(),
+            [
+                [1.0, 0.0, 0.0],
+                [tx as f32, ty as f32, tz as f32],
+                [SENTINEL; 3]
+            ]
+            .concat()
+        );
+    }
+}
+
+#[wasm_bindgen_test]
+fn a_tangent_route_survives_projection_near_a_portal_endpoint() {
+    let vertices = [
+        [0.0, 0.0, 0.0],
+        [-1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 2.0],
+        [0.0, 0.0, 2.0],
+        [0.0, 0.0, 3.0],
+        [1.0, 0.0, 3.0],
+    ];
+    let mut mesh = PathfindingWasm::new();
+    mesh.create_zone(
+        ZONE.to_owned(),
+        vertices.concat(),
+        vec![0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 6],
+        0.001,
+    )
+    .expect("the five triangles form a connected strip");
+
+    // Both segments graze the corner at (0, 0, 2). Keep the inputs in f64.
+    for (sx, tx) in [(0.00005, -0.00015), (0.0013, -0.0039)] {
+        assert_direct_route_both_ways(&mesh, [sx, 0.0, 2.5], [tx, 0.0, 0.5]);
+    }
+}
+
+#[wasm_bindgen_test]
+fn a_tangent_route_survives_translation_in_both_directions() {
+    // The line from (0, 0.5) to the last vertex passes exactly through (2, 3).
+    for offset in [0.0, 10_000.0, -10_000.0] {
+        let vertices = [
+            [-1.0, -1.0],
+            [2.0, 3.0],
+            [2.0, 4.0],
+            [5.0, 3.0],
+            [4.0, 6.0],
+            [4.25, 5.8125],
+        ]
+        .map(|[x, z]| [offset + x, 0.0, offset + z]);
+        let mut mesh = PathfindingWasm::new();
+        mesh.create_zone(
+            ZONE.to_owned(),
+            vertices.concat(),
+            vec![0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5],
+            0.001,
+        )
+        .expect("the four triangles form a connected strip");
+
+        let a = [offset, 0.0, offset + 0.5];
+        assert_direct_route_both_ways(&mesh, a.map(f64::from), vertices[5].map(f64::from));
+    }
+}
+
+#[wasm_bindgen_test]
+fn ramp_keeps_both_height_changes_in_a_straight_horizontal_path() {
+    let mut mesh = PathfindingWasm::new();
+    let vertices = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [2.0, 1.0, 0.0],
+        [2.0, 1.0, 1.0],
+        [3.0, 1.0, 0.0],
+        [3.0, 1.0, 1.0],
+    ];
+    // Mixed face winding must not change the directions of interval projections.
+    mesh.create_zone(
+        ZONE.to_owned(),
+        vertices.concat(),
+        vec![0, 2, 1, 1, 3, 2, 2, 4, 3, 3, 5, 4, 4, 6, 5, 5, 7, 6],
+        0.001,
+    )
+    .expect("connected ramp builds");
+    let output = Float32Array::from([SENTINEL; 12].as_slice());
+    let count = mesh.find_path(
+        ZONE.to_owned(),
+        0,
+        0.25,
+        0.0,
+        0.25,
+        2.75,
+        1.0,
+        0.25,
+        &output,
+    );
+    assert_eq!(count, 3);
+    assert_eq!(
+        output.to_vec(),
+        [
+            [1.0, 0.0, 0.25],
+            [2.0, 1.0, 0.25],
+            [2.75, 1.0, 0.25],
+            [SENTINEL; 3]
+        ]
+        .concat()
+    );
+}
+
+#[wasm_bindgen_test]
+fn full_turn_ramp_reaches_both_ends_through_the_central_vertex() {
+    let vertices = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [0.0, 1.0, 4.0],
+        [-4.0, 2.0, 0.0],
+        [0.0, 3.0, -4.0],
+        [4.0, 4.0, 0.0],
+    ];
+    let mut mesh = PathfindingWasm::new();
+    mesh.create_zone(
+        ZONE.to_owned(),
+        vertices.concat(),
+        vec![0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5],
+        0.001,
+    )
+    .expect("the ramp builds");
+
+    let a = [1.0, 0.25, 1.0];
+    let b = [1.0, 1.75, -1.0];
+    for ([sx, sy, sz], [tx, ty, tz]) in [(a, b), (b, a)] {
+        let output = Float32Array::from([SENTINEL; 9].as_slice());
+        let count = mesh.find_path(ZONE.to_owned(), 0, sx, sy, sz, tx, ty, tz, &output);
+        assert_eq!(count, 2);
+        assert_eq!(
+            output.to_vec(),
+            [[0.0; 3], [tx as f32, ty as f32, tz as f32], [SENTINEL; 3]].concat()
+        );
+    }
+}
+
+#[wasm_bindgen_test]
+fn nearly_parallel_route_only_writes_interior_crease_crossings() {
+    let mut mesh = PathfindingWasm::new();
+    let vertices = [
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 10.0, 20.0],
+        [0.0, 0.0, 20.0],
+    ];
+    mesh.create_zone(
+        ZONE.to_owned(),
+        vertices.concat(),
+        vec![0, 1, 2, 0, 2, 3],
+        0.001,
+    )
+    .expect("the folded square builds");
+
+    for z in [0.1251, 0.125000000000002] {
+        let output = Float32Array::from([SENTINEL; 6].as_slice());
+        let count = mesh.find_path(ZONE.to_owned(), 0, 7.0, 3.5, 7.0, 0.125, 0.0625, z, &output);
+        assert_eq!(count, 1);
+        assert_eq!(
+            output.to_vec(),
+            [[0.125, 0.0625, z as f32], [SENTINEL; 3]].concat()
+        );
+    }
+
+    // A shallow crossing strictly between the endpoints still changes slope.
+    let delta = 1.0 / 1024.0;
+    let output = Float32Array::from([SENTINEL; 9].as_slice());
+    let count = mesh.find_path(
+        ZONE.to_owned(),
+        0,
+        6.0,
+        (6.0 - delta) / 2.0,
+        6.0 - delta,
+        14.0,
+        7.0,
+        14.0 + delta,
+        &output,
+    );
+    assert_eq!(count, 2);
+    assert_eq!(
+        output.to_vec(),
+        [
+            [10.0, 5.0, 10.0],
+            [14.0, 7.0, (14.0 + delta) as f32],
+            [SENTINEL; 3]
+        ]
+        .concat()
+    );
+}
+
+#[wasm_bindgen_test]
+fn overlapping_floors_follow_the_connected_ramps_in_both_directions() {
+    // A spiral of unit squares. The first and last square share the same XZ footprint.
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for [x, z, near, far] in [
+        [0, 0, 0, 0],
+        [1, 0, 0, 0],
+        [2, 0, 0, 0],
+        [2, 1, 0, 1],
+        [2, 2, 1, 1],
+        [1, 2, 1, 1],
+        [0, 2, 1, 1],
+        [0, 1, 2, 1],
+        [0, 0, 2, 2],
+    ] {
+        let i = (vertices.len() / 3) as u32;
+        vertices.extend(
+            [x, near, z, x + 1, near, z, x, far, z + 1, x + 1, far, z + 1].map(|n| n as f32),
+        );
+        indices.extend([i, i + 1, i + 2, i + 1, i + 3, i + 2]);
+    }
+    let mut mesh = PathfindingWasm::new();
+    mesh.create_zone(ZONE.to_owned(), vertices, indices, 0.001)
+        .expect("the spiral builds");
+    let mut path = [
+        [0.5, 0.0, 0.5],
+        [2.0, 0.0, 1.0],
+        [2.0, 1.0, 2.0],
+        [1.0, 1.0, 2.0],
+        [2.0 / 3.0, 2.0, 1.0],
+        [0.5, 2.0, 0.5],
+    ];
+    for _ in 0..2 {
+        let output = Float32Array::from([SENTINEL; 18].as_slice());
+        let count = mesh.find_path(
+            ZONE.to_owned(),
+            0,
+            0.5,
+            path[0][1] as f64,
+            0.5,
+            0.5,
+            path[5][1] as f64,
+            0.5,
+            &output,
+        );
+        assert_eq!(count, 5);
+        let mut expected = path[1..].concat();
+        expected.extend([SENTINEL; 3]);
+        assert_eq!(output.to_vec(), expected);
+        path.reverse();
+    }
+}
+
+#[wasm_bindgen_test]
+fn starts_on_a_portal_and_keeps_the_exact_target_near_a_corner() {
+    let mesh = mesh_with_square_hole();
+    let output = Float32Array::from([SENTINEL; 9].as_slice());
+    let count = mesh.find_path(ZONE.to_owned(), 0, -3.5, 2.0, -3.5, 1.5, 2.0, -2.5, &output);
+    assert_eq!(count, 1);
+    assert_eq!(
+        output.to_vec(),
+        [[1.5, 2.0, -2.5], [SENTINEL; 3], [SENTINEL; 3]].concat()
+    );
+    let count = mesh.find_path(
+        ZONE.to_owned(),
+        0,
+        -3.5,
+        2.0,
+        -1.5,
+        1.001,
+        2.0,
+        -0.999,
+        &output,
+    );
+    assert_eq!(count, 2);
+    assert_eq!(
+        output.to_vec(),
+        [[1.0, 2.0, -1.0], [1.001, 2.0, -0.999], [SENTINEL; 3]].concat()
     );
 }
 

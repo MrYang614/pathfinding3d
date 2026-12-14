@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { PathfindingHelper } from 'three-pathfinding-3d';
-import { PathfindingWasm } from 'pathfinding3d';
+import { PathfindingWasm } from '../../pkg/pathfinding3d.js';
 
 const viewport = document.getElementById('app');
 

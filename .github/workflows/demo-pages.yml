@@ -5,8 +5,7 @@ on:
     branches: [main]
     paths:
       - 'demo/**'
-      - 'src/**'
-      - 'Cargo.toml'
+      - 'pkg/**'
       - '.github/workflows/demo-pages.yml'
   workflow_dispatch:
 
@@ -28,11 +27,6 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack@0.14.0
-      - name: Build the demo's local Wasm dependency
-        run: wasm-pack build --release --target bundler --out-dir pkg
       - name: Install demo dependencies
         working-directory: demo
         run: pnpm install --frozen-lockfile

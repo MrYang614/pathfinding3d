@@ -4,21 +4,19 @@
 
 [Live demo](https://mryang614.github.io/pathfinding3d/) · [简体中文](README.zh-CN.md)
 
-The fastest JavaScript 3D pathfinding library. Core algorithms are implemented in Rust and compiled to WebAssembly, delivering near-native 3D NavMesh performance in browsers and Node.js.
+A JavaScript 3D pathfinding library. Core algorithms are implemented in Rust and compiled to WebAssembly, delivering near-native 3D NavMesh performance in browsers and Node.js.
 
 Not a Three.js-only plugin — any JavaScript 3D engine that can supply mesh vertex and index data can build zones, query groups, and find paths.
 
 ## Highlights
 
-- Extreme performance: Rust + WebAssembly pathfinding, roughly **10x** faster than `three-pathfinding-3d` on `findPath`.
+- Polyanya searches for shortest paths in XZ and restores elevation along the crossed triangles. The distance objective on slopes is horizontal.
 - Engine agnostic: works with Three.js, Babylon.js, PlayCanvas, Cesium, custom WebGL/WebGPU engines, and any JS 3D scene.
-- Full NavMesh workflow: triangle mesh → zones → groups / nodes → A* → funnel-smoothed paths.
+- Full NavMesh workflow: triangle mesh → zones → groups / nodes → Polyanya interval search → 3D waypoints.
 - Low JS overhead: results written into a preallocated `Float32Array`, reducing allocations and GC pressure.
 - Ready for Web, Electron, Node.js, and other ESM environments via `wasm-pack`.
 
-![Benchmark: pathfinding3d vs three-pathfinding-3d](benchmark.png)
-
-*Demo navmesh (`level.nav.glb`): `findPath` **10.4x**, overall **7.3x** vs `three-pathfinding-3d`. Reproduce with [`demo/benchmark.html`](demo/benchmark.html).*
+[Polyanya benchmark results and reproduction steps](docs/polyanya-benchmark.md) · [Browser comparison](demo/benchmark.html)
 
 ## Install
 

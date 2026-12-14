@@ -1,11 +1,8 @@
-use crate::astar::{self, AstarScratch};
 use crate::builder::create_zone as build_zone_data;
-use crate::channel::funnel3d_into;
-use crate::impls::{GroupData, PolygonInput, Portal3, Vec3, ZoneInput};
+use crate::impls::{GroupData, PolygonInput, Vec3, ZoneInput};
 use crate::kdtree::{Aabb, KdPoint, KdTree};
-use crate::math::{
-    self, is_point_in_triangle, is_vector_in_polygon, judge_dir, point_to_plane_distance,
-};
+use crate::math::{self, is_point_in_triangle, is_vector_in_polygon, point_to_plane_distance};
+use crate::polyanya::{Query, SearchScratch};
 use crate::utils;
 use js_sys::{Float32Array, Float64Array, Uint32Array};
 use std::cell::RefCell;
@@ -49,7 +46,7 @@ struct ZoneData {
     group_data: Vec<GroupData>,
     group_spatial: Vec<GroupSpatialData>,
     node_tree: KdTree<NodeRef>,
-    astar_scratch: RefCell<Vec<AstarScratch>>,
+    search_scratch: RefCell<Vec<SearchScratch>>,
     path_scratch: RefCell<Vec<PathScratch>>,
     path_cache: RefCell<PathCache>,
 }
@@ -131,7 +128,6 @@ impl PathCache {
 }
 
 struct PathScratch {
-    channel_portals: Vec<Portal3>,
     points: Vec<Vec3>,
     flat_points: Vec<f32>,
 }
@@ -146,7 +142,6 @@ struct PathContext<'a> {
 impl PathScratch {
     fn with_capacity(len: usize) -> Self {
         Self {
-            channel_portals: Vec::with_capacity(len.saturating_add(1)),
             points: Vec::with_capacity(len.saturating_add(1)),
             flat_points: Vec::with_capacity(len.saturating_add(1).saturating_mul(3)),
         }
@@ -302,7 +297,11 @@ impl PathfindingWasm {
             &zone_data.zone.vertices,
             spatial,
             &pos,
-            check_polygon,
+            if check_polygon {
+                NodeQuery::Containing
+            } else {
+                NodeQuery::Nearest
+            },
         )
         .and_then(|idx| group.get(idx))
         .map(|node| node.id as u32)
@@ -324,7 +323,9 @@ impl PathfindingWasm {
         Some(Float64Array::from(nearest.to_array().as_slice()))
     }
 
-    /// Finds a path within a group using shared-edge midpoints to estimate traversal cost.
+    /// Finds a path within a group using Polyanya in the XZ plane (world units).
+    /// Paths follow connected triangles and include height changes at surface bends.
+    /// The distance optimized is horizontal, not the 3D length along slopes.
     /// Writes packed `x, y, z` waypoints after the start and returns their count.
     /// If the buffer is too short, returns the required waypoint count without writing.
     /// Returns zero for a missing path or `i32::MIN` for a count above `i32::MAX`,
@@ -367,8 +368,8 @@ impl PathfindingWasm {
         let Some(group_spatial) = zone_data.group_spatial.get(group_id) else {
             return 0;
         };
-        let mut astar_scratch = zone_data.astar_scratch.borrow_mut();
-        let Some(scratch) = astar_scratch.get_mut(group_id) else {
+        let mut search_scratch = zone_data.search_scratch.borrow_mut();
+        let Some(scratch) = search_scratch.get_mut(group_id) else {
             return 0;
         };
         let mut path_scratch = zone_data.path_scratch.borrow_mut();
@@ -446,7 +447,7 @@ fn build_zone_runtime_data(zone: ZoneInput) -> ZoneData {
         .map(|group_nodes| GroupData::from_nodes(group_nodes, &zone.vertices))
         .collect();
     let (group_spatial, node_tree) = build_spatial_index(&zone);
-    let astar_scratch = group_data.iter().map(AstarScratch::for_group).collect();
+    let search_scratch = group_data.iter().map(SearchScratch::for_group).collect();
     let path_scratch = group_data
         .iter()
         .map(|group_data| PathScratch::with_capacity(group_data.len()))
@@ -456,7 +457,7 @@ fn build_zone_runtime_data(zone: ZoneInput) -> ZoneData {
         group_data,
         group_spatial,
         node_tree,
-        astar_scratch: RefCell::new(astar_scratch),
+        search_scratch: RefCell::new(search_scratch),
         path_scratch: RefCell::new(path_scratch),
         path_cache: RefCell::new(PathCache::default()),
     }
@@ -508,7 +509,7 @@ fn compute_path_points(
     context: PathContext<'_>,
     start: &Vec3,
     target: &Vec3,
-    scratch: &mut AstarScratch,
+    scratch: &mut SearchScratch,
     path_scratch: &mut PathScratch,
 ) -> Option<()> {
     let PathContext {
@@ -517,43 +518,26 @@ fn compute_path_points(
         vertices,
         group_spatial,
     } = context;
-    let start_idx = get_closest_node_index(group_nodes, vertices, group_spatial, start, true)?;
-    let target_idx = get_closest_node_index(group_nodes, vertices, group_spatial, target, true)?;
-    let path_portals =
-        astar::astar_search(group_data, start_idx, *start, target_idx, *target, scratch)?;
-
-    let channel_portals = &mut path_scratch.channel_portals;
-    channel_portals.clear();
-    channel_portals.reserve(path_portals.len().saturating_add(1));
-    for (portal_idx, &[left_idx, right_idx]) in path_portals.iter().enumerate() {
-        let left = vertices[left_idx];
-        let right = vertices[right_idx];
-        if portal_idx == 0 {
-            let v1 = (*start - left).normalize_or_zero();
-            let v2 = (right - *start).normalize_or_zero();
-            if v1.dot(v2) == 1.0 {
-                continue;
-            }
-        }
-        channel_portals.push(Portal3 { left, right });
+    let endpoint = |point| {
+        get_closest_node_index(
+            group_nodes,
+            vertices,
+            group_spatial,
+            point,
+            NodeQuery::PathEndpoint,
+        )
+    };
+    let start_idx = endpoint(start)?;
+    let target_idx = endpoint(target)?;
+    Query {
+        group: group_data,
+        vertices,
+        start_idx,
+        start: *start,
+        end_idx: target_idx,
+        end: *target,
     }
-
-    channel_portals.push(Portal3 {
-        left: *target,
-        right: *target,
-    });
-
-    let mut apex = *start;
-    for portal in channel_portals.iter_mut() {
-        if judge_dir(&apex, &portal.left, &portal.right) < 0.0 {
-        } else {
-            std::mem::swap(&mut portal.left, &mut portal.right);
-        }
-        apex = (portal.left + portal.right) * 0.5;
-    }
-
-    funnel3d_into(*start, *target, channel_portals, &mut path_scratch.points);
-    Some(())
+    .search(scratch, &mut path_scratch.points)
 }
 
 fn closest_surface_point(zone_data: &ZoneData, position: &Vec3) -> Option<Vec3> {
@@ -643,13 +627,22 @@ fn compute_group(zone_data: &ZoneData, position: &Vec3, check_polygon: bool) -> 
         .map(|(node_ref, _)| node_ref.group_idx)
 }
 
+enum NodeQuery {
+    Nearest,
+    Containing,
+    // A welded face can have the closest centroid on a portal, but no
+    // walkable interior. Its group-local ID remains available to metadata queries.
+    PathEndpoint,
+}
+
 fn get_closest_node_index(
     nodes: &[PolygonInput],
     vertices: &[Vec3],
     spatial: &GroupSpatialData,
     position: &Vec3,
-    check_polygon: bool,
+    query: NodeQuery,
 ) -> Option<usize> {
+    let check_polygon = !matches!(query, NodeQuery::Nearest);
     let matches = |idx: usize, distance: f64| {
         let Some(node) = nodes.get(idx) else {
             return false;
@@ -661,6 +654,9 @@ fn get_closest_node_index(
             return false;
         }
         if bounds.distance_squared_to_point(position) > distance {
+            return false;
+        }
+        if matches!(query, NodeQuery::PathEndpoint) && node.has_repeated_vertex() {
             return false;
         }
         !check_polygon || is_vector_in_polygon(position, node, vertices)
@@ -704,7 +700,7 @@ mod tests {
 
         assert_eq!(compute_group(&zone_data, &start, true), Some(0));
 
-        let mut scratch = AstarScratch::for_group(&zone_data.group_data[0]);
+        let mut scratch = SearchScratch::for_group(&zone_data.group_data[0]);
         let mut path_scratch = PathScratch::with_capacity(zone_data.group_data[0].len());
         compute_path_points(
             PathContext {

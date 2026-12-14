@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      pathfinding3d:
-        specifier: file:../pkg
-        version: file:../pkg
       three:
         specifier: ^0.179.1
         version: 0.179.1
@@ -486,9 +483,6 @@ packages:
     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
     hasBin: true
 
-  pathfinding3d@file:../pkg:
-    resolution: {directory: ../pkg, type: directory}
-
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -865,8 +859,6 @@ snapshots:
   meshoptimizer@0.22.0: {}
 
   nanoid@3.3.11: {}
-
-  pathfinding3d@file:../pkg: {}
 
   picocolors@1.1.1: {}
 

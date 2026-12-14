@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-最快的 JavaScript 三维寻路库。`pathfinding3d` 在 Rust 中实现核心 NavMesh 算法并编译为 WebAssembly，在浏览器与 Node.js 中提供接近原生的三维寻路性能。
+`pathfinding3d` 在 Rust 中实现核心 NavMesh 算法并编译为 WebAssembly，支持浏览器与 Node.js。
 
 它不是仅限 Three.js 的插件，而是通用的 WASM 三维寻路引擎。只要你的 JavaScript 三维引擎能提供网格顶点与索引数据，就可以用本库构建导航区域、查询分组并搜索路径。
 
@@ -10,17 +10,15 @@
 
 | 优势 | 实际意义 |
 |------|----------|
-| **Rust + WebAssembly** | 热点路径（网格构建、空间查询、A\*、漏斗平滑）以编译代码运行，而非 JavaScript 解释执行 — 在典型场景中约为 `three-pathfinding-3d` 的 **10–20 倍** 性能。 |
+| **Rust + WebAssembly** | 网格构建、空间查询与寻路在 WebAssembly 中运行。 |
 | **引擎无关** | 不依赖 Three.js、Babylon.js 或任何渲染器。任意 WebGL/WebGPU 引擎均可传入扁平的 `positions` 与 `indices` 数组。 |
-| **完整 NavMesh 管线** | 顶点焊接、三角形邻接、连通 **分组**、导航图 A\*、**三维漏斗拉直（String Pulling）** 生成平滑路径 — 全部集成在一个库中。 |
+| **完整 NavMesh 管线** | 顶点焊接、三角形邻接和连通分组后，Polyanya 在 XZ 平面搜索最短路径，并在坡度变化处恢复高度。 |
 | **低 GC 压力** | 内部分组搜索缓冲区可复用；路径结果写入调用方持有的 `Float32Array`，避免每次查询分配 JS 对象。 |
 | **快速空间查询** | KD 树与 AABB 剪枝加速最近三角形与分组查找。 |
 | **灵活的 Zone 标识** | 可按字符串 ID（`create_zone`）或数字句柄（`create_zone_handle`）注册区域，适配不同架构。 |
 | **随处可用** | 通过 `wasm-pack` 打包，适用于 Vite/Webpack、Electron、Node.js 等 ESM 环境。 |
 
-![基准测试：pathfinding3d vs three-pathfinding-3d](../benchmark.png)
-
-*Demo 导航网格（`level.nav.glb`）：`findPath` **10.4x**，三项合计约 **7.3x**（相对 `three-pathfinding-3d`）。可复现：[`demo/benchmark.html`](../demo/benchmark.html)。*
+[Polyanya 基准测试](../docs/polyanya-benchmark.md) · [浏览器对比](../demo/benchmark.html)
 
 ## 适用场景
 
@@ -176,7 +174,7 @@ NavMesh 网格数据
  get_group()             ── 角色位于哪个连通区域？
        │
        ▼
- find_path()             ── A* + 漏斗 → Float32Array 路径点
+ find_path()             ── Polyanya 区间搜索 → Float32Array 路径点
        │
        ▼
  沿路径移动角色          ── 跳过已到达点，按需重新查询
@@ -255,7 +253,7 @@ Babylon.js、PlayCanvas、Cesium 或任何能暴露几何缓冲区的引擎，�
 
 - 必须是长度 ≥ `pointCount * 3` 的 `Float32Array`。
 - **起点不会写入** 输出；仅返回中间路径点与目标点。
-- 若缓冲区不足，返回值仍会报告所需点数，便于扩容后重试。
+- 若缓冲区不足，不写入任何数据，返回所需点数。写入成功时保留未使用的尾部。
 - 保留一个缓冲区并在各帧间复用，以减少 GC。
 
 ## API 参考
@@ -276,6 +274,7 @@ Babylon.js、PlayCanvas、Cesium 或任何能暴露几何缓冲区的引擎，�
 | `get_group(zoneId, x, y, z, checkPolygon)` | `number \| undefined` | 包含（或最接近）世界坐标的分组索引。 |
 | `get_group_by_handle(zoneHandle, x, y, z, checkPolygon)` | `number \| undefined` | 同 `get_group`，按句柄查询。 |
 | `get_closest_node_id(zoneId, x, y, z, checkPolygon)` | `number \| undefined` | 在解析出的分组内，最近的导航三角形 ID。 |
+| `get_closest_point_on_navmesh_surface(zoneId, x, y, z)` | `Float64Array \| undefined` | 按三维欧氏距离返回最近的表面点 `[x, y, z]`。区域不存在、坐标非有限值或区域内无有效三角形时返回 `undefined`。 |
 
 ### 寻路
 

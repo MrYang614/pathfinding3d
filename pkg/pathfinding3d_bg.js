@@ -45,7 +45,9 @@ export class PathfindingWasm {
         return ret[0] >>> 0;
     }
     /**
-     * Finds a path within a group using shared-edge midpoints to estimate traversal cost.
+     * Finds a path within a group using Polyanya in the XZ plane (world units).
+     * Paths follow connected triangles and include height changes at surface bends.
+     * The distance optimized is horizontal, not the 3D length along slopes.
      * Writes packed `x, y, z` waypoints after the start and returns their count.
      * If the buffer is too short, returns the required waypoint count without writing.
      * Returns zero for a missing path or `i32::MIN` for a count above `i32::MAX`,

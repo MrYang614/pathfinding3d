@@ -5,7 +5,7 @@
     "scripts": {
         "dev": "vite",
         "build": "tsc && vite build",
-        "preview": "vite preview"
+        "preview": "vite build && vite preview"
     },
     "devDependencies": {
         "@types/three": "^0.179.0",
@@ -15,7 +15,6 @@
         "vite-plugin-wasm": "^3.6.0"
     },
     "dependencies": {
-        "pathfinding3d": "file:../pkg",
         "three": "^0.179.1",
         "three-pathfinding-3d": "^1.0.9"
     }

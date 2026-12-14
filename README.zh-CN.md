@@ -4,21 +4,19 @@
 
 [在线演示](https://mryang614.github.io/pathfinding3d/) · [English](README.md)
 
-最快的 JavaScript 三维寻路库。核心算法用 Rust 实现并编译为 WebAssembly，在浏览器与 Node.js 中提供接近原生的 3D NavMesh 性能。
+JavaScript 三维寻路库。核心算法用 Rust 实现并编译为 WebAssembly，在浏览器与 Node.js 中提供接近原生的 3D NavMesh 性能。
 
 不是仅限 Three.js 的插件 —— 只要能提供网格顶点与索引，任意 JavaScript 三维引擎都可以构建区域、查询分组并寻路。
 
 ## 特点
 
-- 极高性能：Rust + WebAssembly 寻路，`findPath` 约为 `three-pathfinding-3d` 的 **10 倍**。
+- Polyanya 在 XZ 平面搜索最短路径，并沿所经过的三角形恢复高度。坡道上的优化目标为水平距离。
 - 引擎无关：可用于 Three.js、Babylon.js、PlayCanvas、Cesium、自研 WebGL/WebGPU 及任意 JS 三维场景。
-- 完整 NavMesh 流程：三角网格 → 区域 → 分组 / 节点 → A* → 漏斗平滑路径。
+- 完整 NavMesh 流程：三角网格 → 区域 → 分组 / 节点 → Polyanya 可见区间搜索 → 三维航点。
 - JavaScript 开销低：结果写入预分配的 `Float32Array`，减少分配与 GC 压力。
 - 通过 `wasm-pack` 打包，适用于 Web、Electron、Node.js 等 ESM 环境。
 
-![基准测试：pathfinding3d vs three-pathfinding-3d](benchmark.png)
-
-*Demo 导航网格（`level.nav.glb`）：`findPath` **10.4x**，三项合计约 **7.3x**（相对 `three-pathfinding-3d`）。可复现：[`demo/benchmark.html`](demo/benchmark.html)。*
+[Polyanya 基准测试与复现方法](docs/polyanya-benchmark.md) · [浏览器对比](demo/benchmark.html)
 
 ## 安装
 

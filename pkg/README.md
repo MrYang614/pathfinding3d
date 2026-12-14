@@ -4,21 +4,19 @@
 
 [简体中文](README.zh-CN.md)
 
-The fastest JavaScript 3D pathfinding library. Core algorithms are implemented in Rust and compiled to WebAssembly, delivering near-native 3D NavMesh performance in browsers and Node.js.
+A JavaScript 3D pathfinding library. Core algorithms are implemented in Rust and compiled to WebAssembly for browsers and Node.js.
 
 Not a Three.js-only plugin — any JavaScript 3D engine that can supply mesh vertex and index data can build zones, query groups, and find paths.
 
 ## Highlights
 
-- Extreme performance: Rust + WebAssembly pathfinding, roughly **10x** faster than `three-pathfinding-3d` on `findPath`.
+- Polyanya searches for shortest paths in the XZ plane and restores elevation at surface bends. The distance objective on slopes is horizontal.
 - Engine agnostic: works with Three.js, Babylon.js, PlayCanvas, Cesium, custom WebGL/WebGPU engines, and any JS 3D scene.
-- Full NavMesh workflow: triangle mesh → zones → groups / nodes → A* → funnel-smoothed paths.
+- Full NavMesh workflow: triangle mesh → zones → groups / nodes → Polyanya interval search → 3D waypoints.
 - Low JS overhead: results written into a preallocated `Float32Array`, reducing allocations and GC pressure.
 - Ready for Web, Electron, Node.js, and other ESM environments via `wasm-pack`.
 
-![Benchmark: pathfinding3d vs three-pathfinding-3d](../benchmark.png)
-
-*Demo navmesh (`level.nav.glb`): `findPath` **10.4x**, overall **7.3x** vs `three-pathfinding-3d`. Reproduce with [`demo/benchmark.html`](../demo/benchmark.html).*
+[Polyanya benchmarks](../docs/polyanya-benchmark.md) · [Browser comparison](../demo/benchmark.html)
 
 ## Install
 
@@ -105,7 +103,8 @@ for (let i = 0; i < pointCount; i += 1) {
 - `create_zone_handle(positions, indices, tolerance)` — same, returns a numeric handle.
 - `get_group(zoneId, x, y, z, checkPolygon)` — group containing or nearest to a position.
 - `get_closest_node_id(zoneId, x, y, z, checkPolygon)` — closest node in that group.
-- `find_path(zoneId, groupId, sx, sy, sz, tx, ty, tz, output)` — write path into a `Float32Array`.
+- `get_closest_point_on_navmesh_surface(zoneId, x, y, z)` — return the nearest surface point in 3D as a `Float64Array` containing `[x, y, z]`, or `undefined` for a missing zone, a non-finite query or a zone without finite triangles.
+- `find_path(zoneId, groupId, sx, sy, sz, tx, ty, tz, output)` — return the waypoint count after the start and write packed `x, y, z` triples into the caller's `Float32Array`, preserving its unused tail. A short buffer receives no writes and the required count is returned. A missing route returns zero.
 - `group_count` / `group_node_count` / `group_node_ids` / `group_node_centers` — zone metadata.
 
 See [CHANGELOG.md](../CHANGELOG.md) for breaking changes.

@@ -1,10 +1,9 @@
-mod astar;
 mod builder;
-mod channel;
 mod impls;
 mod kdtree;
 mod math;
 mod pathfinding;
+mod polyanya;
 mod utils;
 
 pub use pathfinding::PathfindingWasm;

@@ -93,14 +93,25 @@ fn build_zone_impl(positions: &[f32], indices: &[u32], tolerance: f64) -> ZoneIn
         HashMap::with_capacity(triangle_count * 3);
     for tri_idx in 0..triangle_count {
         let [a, b, c] = triangles[tri_idx].vertex_indices;
+        let collapsed = triangles[tri_idx].has_repeated_vertex();
         for portal in [[a, b], [b, c], [c, a]] {
+            // A welded triangle traverses its surviving edge twice.
+            if collapsed && portal[0] > portal[1] {
+                continue;
+            }
             let edge = if portal[0] < portal[1] {
                 (portal[0], portal[1])
             } else {
                 (portal[1], portal[0])
             };
-            if let Some(other_idx) = edge_to_triangle.insert(edge, tri_idx) {
-                bind_neighbour(&mut triangles, tri_idx, other_idx, portal);
+            let owner = edge_to_triangle.entry(edge).or_insert(tri_idx);
+            if *owner != tri_idx {
+                bind_neighbour(&mut triangles, tri_idx, *owner, portal);
+                // Keep the collapsed node in its group, but let the next
+                // walkable triangle connect directly to the previous one.
+                if !collapsed {
+                    *owner = tri_idx;
+                }
             }
         }
     }
