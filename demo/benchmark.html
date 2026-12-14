@@ -201,10 +201,10 @@
   <main>
     <h1>Benchmark / 基准测试</h1>
     <p class="sub">
-      Compare <code>pathfinding3d</code> (Rust/WASM) vs <code>three-pathfinding-3d</code> (JavaScript)
-      on the demo navmesh — zone build, getGroup, and findPath.
+      Compare zone creation, group lookup and pathfinding in <code>pathfinding3d</code>
+      (Polyanya, Rust/WASM) and <code>three-pathfinding-3d</code> (JavaScript).
       <br />
-      在同一导航网格上对比 Zone 构建、getGroup、findPath；在浏览器中打开本页点击运行即可，无需无头浏览器。
+      在示例导航网格上对比两个库的建区、分组查询和寻路耗时。
     </p>
 
     <section class="panel">
@@ -228,10 +228,14 @@
         <span id="status" class="status">Loading navmesh… / 正在加载导航网格…</span>
       </div>
       <p class="hint">
-        Uses <code>level.nav.glb</code>. Same positions for both libraries.
-        Warmup runs precede timed measurements.
+        Both libraries use the same points on <code>level.nav.glb</code> after warmup.
+        Repeated pairs may hit the path cache. See the
+        <a href="https://github.com/MrYang614/pathfinding3d/blob/main/docs/three-pathfinding-benchmark.md">four-mesh report</a>
+        for first queries against a different library, <code>three-pathfinding</code>.
         <br />
-        使用与 demo 相同的导航网格；两边使用相同采样点；正式计时前会先 warmup。
+        两库预热后使用相同采样点。重复点对可能命中路径缓存。
+        <a href="https://github.com/MrYang614/pathfinding3d/blob/main/docs/three-pathfinding-benchmark.md">四场景报告</a>
+        单独测量首次查询，对照库为 <code>three-pathfinding</code>。
       </p>
     </section>
 

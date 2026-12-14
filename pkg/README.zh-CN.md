@@ -1,76 +1,27 @@
 # pathfinding3d
 
-[English](README.md)
+[![npm version](https://img.shields.io/npm/v/pathfinding3d)](https://www.npmjs.com/package/pathfinding3d)
 
-`pathfinding3d` 在 Rust 中实现核心 NavMesh 算法并编译为 WebAssembly，支持浏览器与 Node.js。
+[在线演示](https://mryang614.github.io/pathfinding3d/) · [算法说明](https://github.com/MrYang614/pathfinding3d/blob/main/docs/algorithm.md) · [更新日志](https://github.com/MrYang614/pathfinding3d/blob/main/CHANGELOG.zh-CN.md) · [English](https://github.com/MrYang614/pathfinding3d/blob/main/pkg/README.md)
 
-它不是仅限 Three.js 的插件，而是通用的 WASM 三维寻路引擎。只要你的 JavaScript 三维引擎能提供网格顶点与索引数据，就可以用本库构建导航区域、查询分组并搜索路径。
+**pathfinding3d** 是用于浏览器和 Node.js 的三维导航网格寻路库，核心由 Rust 实现并编译为 WebAssembly。只需提供顶点和三角形索引即可接入 Three.js、Babylon.js、PlayCanvas 或自研引擎。
 
-## 为何选择 pathfinding3d
+**1.2.0** 使用 **Polyanya**。搜索时，算法考虑从上一个拐点能看到的整段共享边。即使路径从一条长边的端点附近穿过，也无需把绕到中点的距离算入代价。三角形质心仍用于空间查询。
 
-| 优势 | 实际意义 |
-|------|----------|
-| **Rust + WebAssembly** | 网格构建、空间查询与寻路在 WebAssembly 中运行。 |
-| **引擎无关** | 不依赖 Three.js、Babylon.js 或任何渲染器。任意 WebGL/WebGPU 引擎均可传入扁平的 `positions` 与 `indices` 数组。 |
-| **完整 NavMesh 管线** | 顶点焊接、三角形邻接和连通分组后，Polyanya 在 XZ 平面搜索最短路径，并在坡度变化处恢复高度。 |
-| **低 GC 压力** | 内部分组搜索缓冲区可复用；路径结果写入调用方持有的 `Float32Array`，避免每次查询分配 JS 对象。 |
-| **快速空间查询** | KD 树与 AABB 剪枝加速最近三角形与分组查找。 |
-| **灵活的 Zone 标识** | 可按字符串 ID（`create_zone`）或数字句柄（`create_zone_handle`）注册区域，适配不同架构。 |
-| **随处可用** | 通过 `wasm-pack` 打包，适用于 Vite/Webpack、Electron、Node.js 等 ESM 环境。 |
-
-[Polyanya 基准测试](../docs/polyanya-benchmark.md) · [浏览器对比](../demo/benchmark.html)
-
-## 适用场景
-
-- 大型三维场景中的角色导航
-- Web 游戏、数字孪生、仿真、编辑器与可视化项目
-- 需要可复用寻路、又不想绑定 Three.js 的多引擎项目
-- 寻路查询需要比纯 JavaScript 方案更快的项目
+算法在同一连通分组内优化 **XZ 水平距离**，沿经过的三角形恢复 **Y 高度**，在坡度变化处补充航点。投影重叠的楼层需要通过网格实际连通。坡道上，水平最短路线与三维最短路线可能不同。
 
 ## 安装
 
-从 npm 安装（推荐）：
-
 ```bash
 npm install pathfinding3d
-# yarn add pathfinding3d
 # pnpm add pathfinding3d
+# yarn add pathfinding3d
 ```
 
-本包为 **纯 ESM** 模块（`"type": "module"`），自带 TypeScript 类型定义，无需额外安装 `@types` 包。
+包内提供 ES 模块和 TypeScript 类型声明，导入 `PathfindingWasm` 时自动初始化 WASM。运行环境或打包工具需要支持加载 `.wasm` 模块。Webpack 5 可启用 `experiments.asyncWebAssembly`。
 
-或从源码构建（需安装 [Rust](https://rustup.rs/) 与 [wasm-pack](https://rustwasm.github.io/wasm-pack/)）：
-
-```bash
-cargo install wasm-pack
-wasm-pack build --release
-```
-
-生成的 npm 包会输出到 `pkg/` 目录。
-
-## npm 用法
-
-### 在项目中引入
-
-安装完成后，直接在代码中 import 即可使用：
-
-```js
-import { PathfindingWasm } from "pathfinding3d";
-
-const pathfinding = new PathfindingWasm();
-```
-
-首次 import 时 WASM 会自动初始化，**无需** 单独调用 `init()`。
-
-TypeScript 项目同样直接 import，类型由包内 `pathfinding3d.d.ts` 提供：
-
-```ts
-import { PathfindingWasm } from "pathfinding3d";
-```
-
-### Vite 项目配置
-
-本库依赖 WebAssembly，Vite 项目需安装并启用 WASM 插件：
+<details>
+<summary>Vite 配置</summary>
 
 ```bash
 npm install -D vite-plugin-wasm vite-plugin-top-level-await
@@ -88,237 +39,148 @@ export default defineConfig({
 });
 ```
 
-仓库中的 [demo](../demo) 即采用此配置，可作为完整参考。
-
-### Webpack 5+
-
-在 webpack 配置中开启 `asyncWebAssembly` 实验选项，以支持 `.wasm` 模块加载。
-
-### 本地开发 / 未发布版本
-
-若在本仓库中自行构建，可将 `pkg/` 作为本地依赖安装到项目中：
-
-```bash
-# 在仓库根目录构建
-wasm-pack build --release
-
-# 在你的项目中安装本地 pkg
-npm install /path/to/pathfinding3d/pkg
-# 或相对路径：npm install ../pathfinding3d/pkg
-```
-
-也可使用 `npm link` 进行联调：
-
-```bash
-cd pkg && npm link
-cd ../your-app && npm link pathfinding3d
-```
-
-### package.json 依赖示例
-
-```json
-{
-  "dependencies": {
-    "pathfinding3d": "^1.0.1"
-  }
-}
-```
+</details>
 
 ## 快速开始
 
+下面用两个三角形拼成单位正方形。路径可以直线穿过共享边，所以输出只有终点。
+
 ```js
 import { PathfindingWasm } from "pathfinding3d";
 
-const pathfinding = new PathfindingWasm();
+const nav = new PathfindingWasm();
+const zone = "floor";
+const positions = new Float32Array([
+  0, 0, 0,   1, 0, 0,
+  0, 0, 1,   1, 0, 1,
+]);
+const indices = new Uint32Array([0, 2, 1, 1, 2, 3]);
+nav.create_zone(zone, positions, indices, 0.001);
 
-// positions: Float32Array [x, y, z, x, y, z, ...]
-// indices:   Uint32Array  [a, b, c, a, b, c, ...]  （三角形索引）
-pathfinding.create_zone("level-1", positions, indices, 0.001);
+let output = new Float32Array(3 * 64);
+function route(start, target) {
+  const group = nav.get_group(zone, ...start, true);
+  if (group === undefined) return output.subarray(0, 0);
 
-const groupId = pathfinding.get_group("level-1", start.x, start.y, start.z, true);
-if (groupId === undefined) {
-  // 起点不在 NavMesh 上
-  return;
-}
-
-const output = new Float32Array(1024 * 3); // 每帧复用此缓冲区
-const pointCount = pathfinding.find_path(
-  "level-1",
-  groupId,
-  start.x, start.y, start.z,
-  target.x, target.y, target.z,
-  output,
-);
-
-const path = [];
-for (let i = 0; i < pointCount; i += 1) {
-  path.push({
-    x: output[i * 3],
-    y: output[i * 3 + 1],
-    z: output[i * 3 + 2],
-  });
-}
-```
-
-> **说明：** 当前构建在首次 import 时自动初始化 WASM，无需单独调用 `init()`。
-
-## 典型工作流
-
-```text
-NavMesh 网格数据
-       │
-       ▼
- create_zone()          ── 构建邻接、分组、空间索引
-       │
-       ▼
- get_group()             ── 角色位于哪个连通区域？
-       │
-       ▼
- find_path()             ── Polyanya 区间搜索 → Float32Array 路径点
-       │
-       ▼
- 沿路径移动角色          ── 跳过已到达点，按需重新查询
-```
-
-1. **准备 NavMesh 数据** — 将可走区域导出为世界空间顶点坐标与三角形索引。互不相连的可走岛屿会成为不同的 **分组（group）**；寻路仅在同一分组内进行。
-2. **创建 Zone** — 每个关卡/场景调用一次 `create_zone`。选择合适的 `tolerance`，合并近似重合顶点但不破坏真实几何（见下方 [参数说明](#参数说明)）。
-3. **确定角色分组** — 在角色位置调用 `get_group`，保存返回的 `groupId`；角色传送到新岛屿时需重新查询。
-4. **查询路径** — 使用相同 `groupId` 调用 `find_path`。在游戏循环中复用预分配的 `Float32Array` 输出缓冲区，避免频繁分配。
-5. **处理不可达目标** — 当路径不存在（不同分组、区域被阻挡等）时，`find_path` 返回 `0`。
-
-## Three.js 集成
-
-```js
-import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { PathfindingWasm } from "pathfinding3d";
-
-const ZONE = "level";
-const pathfinder = new PathfindingWasm();
-const pathOutput = new Float32Array(1024 * 3);
-
-const loader = new GLTFLoader();
-loader.load("/level.nav.glb", (gltf) => {
-  const navMesh = gltf.scene.getObjectByName("Navmesh_Mesh");
-  const positions = navMesh.geometry.attributes.position.array; // Float32Array
-  const indices = navMesh.geometry.index.array;                 // Uint32Array
-
-  pathfinder.create_zone(ZONE, positions, indices, 0.001);
-
-  const groupId = pathfinder.get_group(
-    ZONE,
-    playerPosition.x,
-    playerPosition.y,
-    playerPosition.z,
-    true,
-  );
-
-  const pointCount = pathfinder.find_path(
-    ZONE,
-    groupId,
-    playerPosition.x, playerPosition.y, playerPosition.z,
-    targetPosition.x, targetPosition.y, targetPosition.z,
-    pathOutput,
-  );
-
-  const path = [];
-  for (let i = 0; i < pointCount; i++) {
-    path.push(new THREE.Vector3(
-      pathOutput[i * 3],
-      pathOutput[i * 3 + 1],
-      pathOutput[i * 3 + 2],
-    ));
+  while (true) {
+    const count = nav.find_path(zone, group, ...start, ...target, output);
+    if (count < 0) throw new RangeError("Too many waypoints");
+    if (3 * count <= output.length) return output.subarray(0, 3 * count);
+    output = new Float32Array(3 * count);
   }
-});
+}
+
+const path = route([0.25, 0, 0.25], [0.75, 0, 0.75]);
+console.log([...path]); // [0.75, 0, 0.75]
+nav.free();
 ```
 
-Babylon.js、PlayCanvas、Cesium 或任何能暴露几何缓冲区的引擎，均可采用相同模式。
+`find_path` 返回**航点数**。它跳过起点，按 `x, y, z` 三元组写入结果，保留缓冲区未使用的尾部。容量不足时不写入，只返回所需航点数，示例将缓冲区扩至 `3 * count` 个浮点数后重试。无路可达或起终点相同时返回 `0`，航点数超过 `2,147,483,647` 时返回 `-2,147,483,648`，两种情况都不会写入缓冲区。
 
-## 参数说明
+`route` 返回复用缓冲区的视图。如果需要保留结果，请在下次查询前调用 `path.slice()`。最后一次查询完成后再释放 WASM 实例。
 
-### `tolerance`（构建 Zone）
+## PathfindingWasm API
 
-构建导航图时 **焊接** 近似重合顶点的距离阈值。值越小保留细节越多；值越大合并更多邻近顶点、简化网格。
+[TypeScript 类型声明](https://github.com/MrYang614/pathfinding3d/blob/main/pkg/pathfinding3d.d.ts) · [仓库与本地构建](https://github.com/MrYang614/pathfinding3d/blob/main/README.zh-CN.md)
 
-- 米级场景（与 demo 一致）建议从 `0.001` 开始。
-- 厘米级精度模型可使用 `0.0001` 或更小。
+### 区域与坐标
 
-### `checkPolygon`（分组 / 节点查询）
+通过 `new PathfindingWasm()` 创建实例并在各次查询间复用。传入世界坐标顶点 `Float32Array([x, y, z, ...])` 和从 0 开始的三角形索引 `Uint32Array([a, b, c, ...])`。数组长度都必须是 3 的倍数。长度不合法或索引越界会抛出异常。所有输入使用相同的单位，Y 轴向上。
 
-为 `true` 时，`get_group` 与 `get_closest_node_id` 要求查询点 **落在可走三角形上**（含小范围平面距离容差）。为 `false` 时按质心距离返回最近三角形 — 适合粗略预选，精度较低。
-
-除非有特殊需求，游戏逻辑中应始终传入 `true`。
-
-### `output` 缓冲区（`find_path`）
-
-- 必须是长度 ≥ `pointCount * 3` 的 `Float32Array`。
-- **起点不会写入** 输出；仅返回中间路径点与目标点。
-- 若缓冲区不足，不写入任何数据，返回所需点数。写入成功时保留未使用的尾部。
-- 保留一个缓冲区并在各帧间复用，以减少 GC。
-
-## API 参考
-
-所有方法均在 `PathfindingWasm` 实例上。
-
-### Zone 管理
-
-| 方法 | 说明 |
-|------|------|
-| `create_zone(zoneId, positions, indices, tolerance)` | 构建具名 Zone。同名 Zone 会被替换。 |
-| `create_zone_handle(positions, indices, tolerance)` | 构建 Zone 并返回数字句柄（无字符串查找开销）。 |
+- `create_zone(zoneId, positions, indices, tolerance)` 创建命名区域。复用字符串 ID 会替换网格并清空该区域的路径缓存。替换后请重新查询分组和节点 ID。
+- `create_zone_handle(positions, indices, tolerance)` 返回数字句柄，供 `group_count_by_handle` 和 `get_group_by_handle` 使用。调用 `find_path` 需要命名区域。
+- `tolerance` 以世界坐标单位控制顶点焊接。每个坐标乘以容差的倒数后向零截断，三个整数键都相同的顶点合并。可先尝试 `0.001`，并检查狭窄缝隙是否仍然保留。
 
 ### 空间查询
 
-| 方法 | 返回值 | 说明 |
-|------|--------|------|
-| `get_group(zoneId, x, y, z, checkPolygon)` | `number \| undefined` | 包含（或最接近）世界坐标的分组索引。 |
-| `get_group_by_handle(zoneHandle, x, y, z, checkPolygon)` | `number \| undefined` | 同 `get_group`，按句柄查询。 |
-| `get_closest_node_id(zoneId, x, y, z, checkPolygon)` | `number \| undefined` | 在解析出的分组内，最近的导航三角形 ID。 |
-| `get_closest_point_on_navmesh_surface(zoneId, x, y, z)` | `Float64Array \| undefined` | 按三维欧氏距离返回最近的表面点 `[x, y, z]`。区域不存在、坐标非有限值或区域内无有效三角形时返回 `undefined`。 |
+区域不存在或找不到匹配结果时，以下方法返回 `undefined`。分组 ID 和节点 ID 都可能为 `0`。
+
+| 方法 | 结果 |
+|---|---|
+| `get_group(zoneId, x, y, z, checkPolygon)` | 返回连通分组 ID。传 `true` 时优先选择 XZ 投影包含查询点且点到平面距离小于 0.01 的三角形，未命中则回退到最近质心。传 `false` 时直接查最近质心。两次搜索都要求质心距离小于 50 个世界单位。 |
+| `get_group_by_handle(handle, x, y, z, checkPolygon)` | 用数字句柄执行相同的分组查询。 |
+| `get_closest_node_id(zoneId, x, y, z, checkPolygon)` | 返回所选分组内的局部节点 ID。传 `true` 时要求 XZ 投影包含查询点且通过高度检查，传 `false` 时取质心最近的三角形。 |
+| `get_closest_point_on_navmesh_surface(zoneId, x, y, z)` | 在所有分组中按**三维欧氏距离**查找最近的表面点，返回 `Float64Array([x, y, z])`。输入坐标非有限值或区域内没有坐标有限的三角形时返回 `undefined`。 |
+
+最近表面点可能在另一个楼层或岛屿上，用作起终点前请确认位置。查询分组不会自动将坐标吸附到网格上。
 
 ### 寻路
 
-| 方法 | 返回值 | 说明 |
-|------|--------|------|
-| `find_path(zoneId, groupId, sx, sy, sz, tx, ty, tz, output)` | `number` | 写入 `output` 的路径点数。无路径时返回 `0`。 |
+`find_path(zoneId, groupId, sx, sy, sz, tx, ty, tz, output)` 只搜索指定分组。两个端点都要通过 XZ 投影包含测试，高度要落在对应三角形 Y 范围上下各扩展 0.5 个单位的区间内。请传入网格表面坐标，方法会保留输入的起终点位置。
 
-### 元数据与调试
+| 返回值 | 对 `output` 的影响 |
+|---|---|
+| `count > 0` 且 `3 * count <= output.length` | 写入前 `3 * count` 个浮点数，最后一组为终点，尾部保持原样。 |
+| `count > 0` 且 `3 * count > output.length` | 只返回所需航点数，不写入。 |
+| `0` | 无路可达或起终点相同，不写入。 |
+| `-2147483648` | 航点数超过 32 位有符号整数上限，不写入。 |
 
-| 方法 | 返回值 | 说明 |
-|------|--------|------|
-| `group_count(zoneId)` | `number \| undefined` | Zone 内连通分组数量。 |
-| `group_count_by_handle(zoneHandle)` | `number \| undefined` | 同上，按句柄查询。 |
-| `group_node_count(zoneId, groupId)` | `number \| undefined` | 分组内三角形数量。 |
-| `group_node_ids(zoneId, groupId)` | `Uint32Array \| undefined` | 分组内三角形 ID 列表。 |
-| `group_node_centers(zoneId, groupId)` | `Float64Array \| undefined` | 分组内所有三角形质心，扁平 `[x,y,z, ...]`。 |
-| `node_center(zoneId, groupId, nodeId)` | `Float64Array \| undefined` | 单个三角形质心 `[x, y, z]`。 |
+每个区域最多缓存 2,048 条结果，包括未找到路径的搜索。超过 64 个航点的路径跳过缓存。只有分组相同、起终点顺序一致且坐标逐位匹配时才命中。
 
-### 生命周期
+### 元数据与生命周期
 
-| 方法 | 说明 |
-|------|------|
-| `free()` / `[Symbol.dispose]()` | 不再使用时释放 WASM 资源。 |
+请一起保存 `(zoneId, groupId, nodeId)`。节点 ID 从 `0` 到 `group_node_count(zoneId, groupId) - 1`。查不到元数据时返回 `undefined`。
 
-## TypeScript
+| 方法 | 结果 |
+|---|---|
+| `group_count(zoneId)` / `group_count_by_handle(handle)` | 连通分组数量。 |
+| `group_node_count(zoneId, groupId)` | 分组内三角形数量。 |
+| `group_node_ids(zoneId, groupId)` | `Uint32Array`，包含组内局部三角形 ID。 |
+| `group_node_centers(zoneId, groupId)` | `Float64Array`，按组内 ID 排列的质心坐标三元组。 |
+| `node_center(zoneId, groupId, nodeId)` | 单个质心 `Float64Array([x, y, z])`。 |
+| `free()` / `[Symbol.dispose]()` | 释放实例及其所有区域。 |
 
-包内自带类型定义：
+## Three.js 集成
 
-```ts
-import { PathfindingWasm } from "pathfinding3d";
+下列函数加载自包含的 GLB 文件（例如[示例网格](https://github.com/MrYang614/pathfinding3d/blob/main/demo/public/level.nav.glb)），应用世界变换，支持交错存储的顶点属性，并将索引转换成 `Uint32Array`。使用其他模型时，请将 `Navmesh_Mesh` 替换为可走网格的名称。
+
+```js
+import { Vector3 } from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+async function loadZone(nav, zone, url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("Cannot load navmesh");
+  const { scene } = await new GLTFLoader().parseAsync(await response.arrayBuffer(), "");
+  const mesh = scene.getObjectByName("Navmesh_Mesh");
+  if (!mesh?.isMesh) throw new Error("Missing Navmesh_Mesh");
+  mesh.updateWorldMatrix(true, false);
+
+  const position = mesh.geometry.getAttribute("position");
+  const vertices = new Float32Array(3 * position.count);
+  const point = new Vector3();
+  for (let i = 0; i < position.count; i++) {
+    point.fromBufferAttribute(position, i)
+      .applyMatrix4(mesh.matrixWorld)
+      .toArray(vertices, 3 * i);
+  }
+  const index = mesh.geometry.getIndex();
+  const triangles = index
+    ? Uint32Array.from(index.array)
+    : Uint32Array.from({ length: position.count }, (_, i) => i);
+  nav.create_zone(zone, vertices, triangles, 0.001);
+}
 ```
 
-完整签名见 `pathfinding3d.d.ts`。
+将快速开始中的正方形数据和 `create_zone` 调用替换为 `await loadZone(nav, zone, "/level.nav.glb")`，确保该地址能加载模型，再从加载的网格上选取起终点。Node.js 中请传入完整 URL。
 
-## 集成注意事项
+## 基准测试
 
-- **坐标系** — 库不做轴向转换。请传入与渲染器一致的世界空间数据（Y-up、Z-up 等）。
-- **NavMesh 质量** — 非流形几何、重复面或过度焊接会破坏邻接关系。不相连区域属于不同分组；请在关卡数据中桥接，或在游戏逻辑中处理跨组移动。
-- **坡面** — 点在三角形内判定假设可走面大致水平（Y 轴投影）。陡坡或任意朝向网格可能需要预处理。
-- **打包工具** — Vite 需启用 WASM 支持（`vite-plugin-wasm` + `vite-plugin-top-level-await`）。Webpack 5+ 可开启 `asyncWebAssembly` 实验选项。
+**与 `three-pathfinding` 的首次查询对比**（提交 [`b55cd7e`](https://github.com/donmccurdy/three-pathfinding/tree/b55cd7e825c5bd01965083f2543b13048a7d4127)）。耗时列按 **pathfinding3d / three-pathfinding** 排列，单位为 **μs/次**。加速比为 JS 耗时除以 WASM 耗时。测试使用 Ryzen 7 7800X3D、Chrome 158 和 Node.js 26.1.0，取 7 轮平均单次耗时的中位数。分组已知，每对起终点每轮只查一次，仅统计双方都返回路径的点对。
+
+| 场景 | 三角形 | 点对 | Chrome μs | 加速比 | Node.js μs | 加速比 |
+|---|---:|---:|---:|---:|---:|---:|
+| 示例关卡 | 552 | 5,937 | 8.86 / 47.01 | 5.31× | 9.29 / 77.68 | 8.36× |
+| 多层塔楼 | 1,274 | 1,972 | 53.60 / 199.75 | 3.73× | 57.37 / 341.02 | 5.94× |
+| 圆环 | 2,000 | 1,200 | 10.17 / 235.75 | 23.19× | 10.92 / 345.76 | 31.65× |
+| 障碍网格 | 13,276 | 600 | 320.83 / 1497.50 | 4.67× | 274.36 / 2026.80 | 7.39× |
+
+[完整报告与复现步骤](https://github.com/MrYang614/pathfinding3d/blob/main/docs/three-pathfinding-benchmark.md) · [逐轮数据 CSV](https://github.com/MrYang614/pathfinding3d/blob/main/docs/three-pathfinding-benchmark.csv)
+
+**与旧版 WASM 的路径质量对比**（`6a28a11`，共享边中点 A* 加漏斗算法）。6,600 条路径中，2,826 条的 XZ 长度缩短，3,774 条在误差范围内持平，0 条变长。首次查询耗时在示例关卡增加 10.5%，在障碍网格下降 35.0%。[查看路径长度与耗时](https://github.com/MrYang614/pathfinding3d/blob/main/docs/polyanya-benchmark.md)
+
+[在线基准页](https://mryang614.github.io/pathfinding3d/benchmark.html)使用另一个对照包 `three-pathfinding-3d@1.0.9`，重复点对可能命中路径缓存。
 
 ## 许可
 
-在以下两种许可中任选其一：
-
-- Apache License, Version 2.0，见 [LICENSE_APACHE](LICENSE_APACHE)
-- MIT license，见 [LICENSE_MIT](LICENSE_MIT)
+[MIT](https://github.com/MrYang614/pathfinding3d/blob/main/LICENSE)
